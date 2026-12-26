@@ -17,7 +17,6 @@ import MyActivities from './pages/MyActivities';
 import AIMatch from './pages/AIMatch';
 import ClaimVerification from './pages/ClaimVerification';
 import AdminDashboard from './pages/AdminDashboard';
-import About from './pages/About';
 
 // Persistent Storage Utilities & AI Matcher
 import { 
@@ -623,7 +622,6 @@ export default function App() {
                 )
               } 
             />
-            <Route path="/about" element={<About />} />
 
             {/* Student Protected Routes */}
             <Route 

@@ -6,7 +6,6 @@ import {
   LayoutDashboard, 
   Cpu, 
   ShieldCheck, 
-  Info, 
   LogIn, 
   UserPlus, 
   LogOut, 
@@ -71,11 +70,7 @@ export default function Navbar({ currentUser, onLogout }) {
               </li>
             )}
 
-            <li>
-              <NavLink to="/about" className={({ isActive }) => isActive ? "nav-link active" : "nav-link"}>
-                <Info size={16} /> About
-              </NavLink>
-            </li>
+
           </ul>
         </nav>
 

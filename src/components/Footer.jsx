@@ -15,7 +15,6 @@ export default function Footer() {
 
         <div style={{ display: 'flex', gap: '1.5rem', fontSize: '0.875rem' }}>
           <Link to="/" style={{ color: '#94a3b8' }}>Home</Link>
-          <Link to="/about" style={{ color: '#94a3b8' }}>About Project</Link>
           <Link to="/ai-match" style={{ color: '#94a3b8' }}>AI Matching Engine</Link>
           <Link to="/admin" style={{ color: '#94a3b8' }}>Admin Dashboard</Link>
         </div>
