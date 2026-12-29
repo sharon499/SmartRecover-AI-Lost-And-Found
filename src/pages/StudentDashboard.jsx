@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import Sidebar from '../components/Sidebar';
-import ObjectiveBadge from '../components/ObjectiveBadge';
 import { StatCard } from '../components/Card';
 import Table from '../components/Table';
+import SolvedCaseDetails from '../components/SolvedCaseDetails';
 import { 
   FileQuestion, 
   FileCheck, 
@@ -23,6 +23,8 @@ export default function StudentDashboard({
   onLogout, 
   lostItems = [], 
   foundItems = [], 
+  aiMatches = [],
+  registeredUsers = [],
   userRewards = [],
   onTriggerMatchAlert 
 }) {
@@ -44,6 +46,15 @@ export default function StudentDashboard({
     (r.awardedToUsn && r.awardedToUsn.toUpperCase() === currentUsn) ||
     (r.usn && r.usn.toUpperCase() === currentUsn)
   );
+
+  // Solved cases involving this student (lost owner or found reporter)
+  const mySolvedMatches = aiMatches.filter(m => {
+    const isSolved = m.solved === true || String(m.status || '').toLowerCase().includes('solved');
+    if (!isSolved) return false;
+    const lostUsn = (m.lostItem?.reportedByUsn || m.lostItem?.usn || '').toUpperCase();
+    const foundUsn = (m.foundItem?.foundByUsn || m.foundItem?.usn || '').toUpperCase();
+    return currentUsn && (lostUsn === currentUsn || foundUsn === currentUsn);
+  });
 
   const studentRecentReports = myLostItems.slice(0, 4);
 
@@ -112,14 +123,17 @@ export default function StudentDashboard({
       header: "Status",
       accessor: "status",
       render: (row) => {
-        const isMatched = row.status && row.status.includes("Matched");
-        const isPending = row.status && row.status.includes("Pending");
+        const s = String(row.status || '').toLowerCase();
+        const isSolved = row.solved === true || s.includes('solved') || s.includes('retrieved') || s.includes('handed over');
+        const isMatched = s.includes("matched");
+        const isPending = s.includes("pending");
         let badgeClass = "badge-info";
-        if (isMatched) badgeClass = "badge-success";
-        if (isPending) badgeClass = "badge-warning";
+        if (isSolved || isMatched) badgeClass = "badge-success";
+        if (isPending && !isSolved) badgeClass = "badge-warning";
         return (
           <span className={`badge ${badgeClass}`}>
-            {isPending && <Clock size={12} style={{ marginRight: '4px' }} />}
+            {isPending && !isSolved && <Clock size={12} style={{ marginRight: '4px' }} />}
+            {(isSolved || isMatched) && '✓ '}
             {row.status}
           </span>
         );
@@ -127,17 +141,22 @@ export default function StudentDashboard({
     },
     {
       header: "Action",
-      render: (row) => (
-        row.status && row.status.includes("Matched") ? (
-          <Link to="/ai-match" className="btn btn-outline-primary btn-sm">
-            <Eye size={14} /> Matches
-          </Link>
-        ) : (
+      render: (row) => {
+        const s = String(row.status || '').toLowerCase();
+        const isSolved = row.solved === true || s.includes('solved') || s.includes('retrieved') || s.includes('handed over');
+        if (isSolved || s.includes("matched")) {
+          return (
+            <Link to="/ai-match" className={isSolved ? "btn btn-success btn-sm" : "btn btn-outline-primary btn-sm"} style={isSolved ? { backgroundColor: '#15803d', borderColor: '#166534' } : undefined}>
+              <Eye size={14} /> {isSolved ? 'View Solved' : 'Matches'}
+            </Link>
+          );
+        }
+        return (
           <Link to="/my-activities" className="btn btn-secondary btn-sm">
             Track Log
           </Link>
-        )
-      )
+        );
+      }
     }
   ];
 
@@ -148,7 +167,6 @@ export default function StudentDashboard({
       <main className="dashboard-content">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '1rem', marginBottom: '2rem' }}>
           <div>
-            <ObjectiveBadge text="Student Self-Service Portal" />
             <h1 className="page-title">Student Dashboard</h1>
             <p className="page-subtitle">
               Welcome, <strong>{currentUser?.name || 'Student'}</strong> ({currentUser?.usn}) — {currentUser?.department || 'Engineering'}
@@ -202,7 +220,7 @@ export default function StudentDashboard({
             <StatCard label="My Activities" value={`${myLostItems.length + myFoundItems.length} Total`} icon={<ListOrdered />} color="blue" />
           </Link>
           <Link to="/ai-match" style={{ textDecoration: 'none' }}>
-            <StatCard label="AI Match Engine" value="AI Matches" icon={<Cpu />} color="green" />
+            <StatCard label="My Solved Cases" value={`${mySolvedMatches.length} Resolved`} icon={<CheckCircle2 />} color="green" />
           </Link>
         </div>
 
@@ -245,13 +263,34 @@ export default function StudentDashboard({
         </div>
 
         {/* Recent Student Reports Table */}
-        <div className="card">
+        <div className="card" style={{ marginBottom: mySolvedMatches.length > 0 ? '2rem' : 0 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
             <h3 style={{ fontSize: '1.15rem', fontWeight: '700' }}>Your Reported Lost Items ({myLostItems.length})</h3>
             <Link to="/my-activities" className="btn btn-secondary btn-sm">View Full Activity History</Link>
           </div>
           <Table columns={columns} data={studentRecentReports} emptyMessage="You have not reported any lost items yet. Click 'Report Lost Item' above to file your first report." />
         </div>
+
+        {/* Full Solved Case Details for this Student */}
+        {mySolvedMatches.length > 0 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+              <h3 style={{ fontSize: '1.2rem', fontWeight: '800', color: '#15803d', display: 'flex', alignItems: 'center', gap: '0.5rem', margin: 0 }}>
+                <CheckCircle2 size={20} /> Your Solved Cases & Full Resolution Details ({mySolvedMatches.length})
+              </h3>
+              <Link to="/ai-match" className="btn btn-secondary btn-sm">Open AI Matching Page</Link>
+            </div>
+            {mySolvedMatches.map((match) => (
+              <SolvedCaseDetails
+                key={match.matchId}
+                match={match}
+                currentUser={currentUser}
+                registeredUsers={registeredUsers}
+                userRewards={userRewards}
+              />
+            ))}
+          </div>
+        )}
       </main>
     </div>
   );

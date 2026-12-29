@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import Sidebar from '../components/Sidebar';
-import ObjectiveBadge from '../components/ObjectiveBadge';
 import { FileQuestion, Upload, CheckCircle2, Clock, X, Phone, Mail, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { extractImageSignatureFromUrl, compressImageForStorage } from '../utils/imageMatcher';
 
 export default function ReportLost({ 
   currentUser, 
@@ -63,10 +63,12 @@ export default function ReportLost({
     contactEmail: currentUser?.email || '',
     department: currentUser?.department || 'Engineering',
     imageFile: null,
-    imagePreview: null
+    imagePreview: null,
+    imageSignature: null
   });
 
   const [submitted, setSubmitted] = useState(false);
+  const [analyzingImage, setAnalyzingImage] = useState(false);
   const navigate = useNavigate();
 
   const handleChange = (e) => {
@@ -76,13 +78,19 @@ export default function ReportLost({
   const handleImageChange = (e) => {
     const file = e.target.files && e.target.files[0];
     if (file) {
+      setAnalyzingImage(true);
       const reader = new FileReader();
-      reader.onloadend = () => {
+      reader.onloadend = async () => {
+        const dataUrl = reader.result;
+        const signature = await extractImageSignatureFromUrl(dataUrl);
+        const storedImage = await compressImageForStorage(dataUrl);
         setFormData(prev => ({
           ...prev,
           imageFile: file.name,
-          imagePreview: reader.result
+          imagePreview: storedImage,
+          imageSignature: signature
         }));
+        setAnalyzingImage(false);
       };
       reader.readAsDataURL(file);
     }
@@ -94,15 +102,20 @@ export default function ReportLost({
     setFormData(prev => ({
       ...prev,
       imageFile: null,
-      imagePreview: null
+      imagePreview: null,
+      imageSignature: null
     }));
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     if (currentUser?.role === 'admin') return;
     const itemId = `LOST-${Math.floor(100 + Math.random() * 900)}`;
     const finalImageUrl = formData.imagePreview || null;
+    let finalImageSignature = formData.imageSignature || null;
+    if (finalImageUrl && !finalImageSignature) {
+      finalImageSignature = await extractImageSignatureFromUrl(finalImageUrl);
+    }
     const now = new Date();
     const formattedTime = now.toLocaleDateString('en-US', { 
       year: 'numeric', 
@@ -127,7 +140,8 @@ export default function ReportLost({
       status: 'Pending Admin Verification',
       adminApproved: false,
       solutionNote: 'Complaint / report received and queued for Admin verification.',
-      imageUrl: finalImageUrl
+      imageUrl: finalImageUrl,
+      imageSignature: finalImageSignature
     };
 
     if (onAddLostItem) onAddLostItem(newItem);
@@ -144,10 +158,9 @@ export default function ReportLost({
 
       <main className="dashboard-content">
         <div className="container" style={{ maxWidth: '750px', margin: '0' }}>
-          <ObjectiveBadge objectiveNumber={1} />
           <h1 className="page-title">Report Lost Item / File Complaint</h1>
           <p className="page-subtitle" style={{ marginBottom: '1.5rem' }}>
-            Objective 1: Submit details, contact information, and photo of your lost item for Admin review, live tracking, and AI matching.
+            Submit details, contact information, and photo of your lost item for Admin review, live tracking, and AI matching.
           </p>
 
           <div className="card">
@@ -294,9 +307,9 @@ export default function ReportLost({
                           alt="Uploaded Preview" 
                           style={{ maxHeight: '160px', maxWidth: '100%', borderRadius: '8px', objectFit: 'contain', border: '1px solid var(--border-color)' }} 
                         />
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap', justifyContent: 'center' }}>
                           <span style={{ fontSize: '0.875rem', fontWeight: '600', color: 'var(--success-color)' }}>
-                            ✓ {formData.imageFile}
+                            {analyzingImage ? '⏳ Analyzing pixel features...' : `✓ ${formData.imageFile}${formData.imageSignature ? ' (Visual fingerprint ready)' : ''}`}
                           </span>
                           <button 
                             type="button" 

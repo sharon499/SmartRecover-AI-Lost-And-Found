@@ -14,8 +14,8 @@ export const STORAGE_KEYS = {
   REJECTED_PAIRS: 'smartrecover_rejected_pairs'
 };
 
-// One-time automatic reset of all legacy registered cases so the app starts fresh with 0 cases
-const CLEAN_SLATE_KEY = 'smartrecover_clean_slate_fresh_v1';
+// One-time automatic reset of all registered report history so the app starts fresh with 0 cases
+const CLEAN_SLATE_KEY = 'smartrecover_clean_slate_fresh_v2';
 try {
   if (typeof window !== 'undefined' && window.localStorage) {
     if (!localStorage.getItem(CLEAN_SLATE_KEY)) {
@@ -25,6 +25,8 @@ try {
       localStorage.removeItem(STORAGE_KEYS.REWARDS);
       localStorage.removeItem(STORAGE_KEYS.AI_MATCHES);
       localStorage.removeItem(STORAGE_KEYS.PENDING_NOTIFICATIONS);
+      localStorage.removeItem(STORAGE_KEYS.REJECTED_PAIRS);
+      localStorage.removeItem('smartrecover_clean_slate_fresh_v1');
       localStorage.setItem(CLEAN_SLATE_KEY, 'true');
     }
   }
@@ -40,6 +42,7 @@ export function clearAllCasesFromStorage() {
     localStorage.removeItem(STORAGE_KEYS.REWARDS);
     localStorage.removeItem(STORAGE_KEYS.AI_MATCHES);
     localStorage.removeItem(STORAGE_KEYS.PENDING_NOTIFICATIONS);
+    localStorage.removeItem(STORAGE_KEYS.REJECTED_PAIRS);
   } catch (e) {
     console.error('Error clearing cases:', e);
   }

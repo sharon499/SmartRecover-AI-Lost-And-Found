@@ -9,12 +9,8 @@ import {
   ListOrdered,
   Sparkles,
   Gift,
-  Clock,
-  Layers,
   Award,
-  FileQuestion,
   FileCheck,
-  AlertTriangle,
   Megaphone,
   MapPin,
   Calendar,
@@ -22,8 +18,6 @@ import {
   Tag,
   HandHelping
 } from 'lucide-react';
-import ObjectiveBadge from '../components/ObjectiveBadge';
-import { projectDetails } from '../data/dummyData';
 
 export default function Home({ currentUser, lostItems = [], foundItems = [], aiMatches = [] }) {
   const isLoggedIn = !!currentUser;
@@ -71,8 +65,22 @@ export default function Home({ currentUser, lostItems = [], foundItems = [], aiM
       ? unsolvedFound 
       : allUnsolvedCases;
 
-  // Active genuine unsolved match for radar display (if any active matching candidate exists)
-  const activeMatch = aiMatches.find(m => !m.solved && !isCaseSolved(m)) || null;
+  // Most recently solved case for the Automated AI Matching Engine card
+  const getSolvedTimestamp = (m) => {
+    if (!m) return 0;
+    const history = Array.isArray(m.actionHistory) ? m.actionHistory : [];
+    const lastAction = [...history].reverse().find((a) => a?.action === 'APPROVED_AND_REWARDED' || a?.timestamp);
+    return new Date(lastAction?.timestamp || m.resolutionDate || m.approvalDate || m.evaluationTimestamp || 0).getTime();
+  };
+
+  const solvedMatches = aiMatches
+    .filter((m) => isCaseSolved(m))
+    .sort((a, b) => getSolvedTimestamp(b) - getSolvedTimestamp(a));
+
+  const latestSolvedMatch = solvedMatches.length > 0 ? solvedMatches[0] : null;
+  const latestSolvedScore = latestSolvedMatch
+    ? (latestSolvedMatch.confidenceScore ?? latestSolvedMatch.similarityPercentage ?? 0)
+    : 0;
 
   const totalReportsCount = lostItems.length + foundItems.length;
 
@@ -165,7 +173,7 @@ export default function Home({ currentUser, lostItems = [], foundItems = [], aiM
               </div>
             </div>
 
-            {/* Right Column: Live AI Engine Display (Shows Real Matches or Live Ready Radar) */}
+            {/* Right Column: Live AI Engine Display (Shows Newly Solved Cases or Ready Radar) */}
             <div>
               <div className="ai-radar-card">
                 <div className="ai-radar-header">
@@ -174,56 +182,56 @@ export default function Home({ currentUser, lostItems = [], foundItems = [], aiM
                       Automated AI Matching Engine
                     </div>
                     <div style={{ fontSize: '1.1rem', fontWeight: '800', color: '#ffffff' }}>
-                      {activeMatch ? `Active Match: ${activeMatch.lostItem?.itemName || activeMatch.lostItem?.name || 'Asset'}` : 'Neural Similarity Ready'}
+                      {latestSolvedMatch ? `Newly Solved: ${latestSolvedMatch.lostItem?.itemName || latestSolvedMatch.lostItem?.name || 'Asset'}` : 'Neural Similarity Ready'}
                     </div>
                   </div>
                   <div className="radar-status-badge">
-                    <span className="radar-sweep-icon">⚡</span>
-                    <span>{activeMatch ? `${activeMatch.confidenceScore || activeMatch.similarityPercentage}% Match` : 'Active'}</span>
+                    <span className="radar-sweep-icon">{latestSolvedMatch ? '✓' : '⚡'}</span>
+                    <span>{latestSolvedMatch ? `${latestSolvedScore}% Match` : 'Active'}</span>
                   </div>
                 </div>
 
-                {activeMatch ? (
-                  /* Shows Real Active Match */
+                {latestSolvedMatch ? (
+                  /* Shows Most Recently Solved Case */
                   <div>
                     <div className="scanner-viewport">
                       <div className="scanner-laser-line" />
                       <div className="scanner-pair-grid">
                         <div className="scanner-item-box">
-                          <span className="badge badge-warning" style={{ fontSize: '0.65rem', padding: '0.15rem 0.45rem', marginBottom: '0.4rem' }}>
-                            Lost Report
+                          <span className="badge badge-success" style={{ fontSize: '0.65rem', padding: '0.15rem 0.45rem', marginBottom: '0.4rem' }}>
+                            Lost (Solved)
                           </span>
-                          {activeMatch.lostItem?.imageUrl ? (
-                            <img src={activeMatch.lostItem.imageUrl} alt={activeMatch.lostItem?.itemName || activeMatch.lostItem?.name} />
+                          {latestSolvedMatch.lostItem?.imageUrl ? (
+                            <img src={latestSolvedMatch.lostItem.imageUrl} alt={latestSolvedMatch.lostItem?.itemName || latestSolvedMatch.lostItem?.name} />
                           ) : (
                             <div style={{ height: '85px', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#334155', borderRadius: '8px', fontSize: '0.75rem' }}>No Photo</div>
                           )}
                           <div style={{ fontSize: '0.775rem', fontWeight: '700', color: '#f8fafc', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                            {activeMatch.lostItem?.itemName || activeMatch.lostItem?.name}
+                            {latestSolvedMatch.lostItem?.itemName || latestSolvedMatch.lostItem?.name}
                           </div>
                           <div style={{ fontSize: '0.7rem', color: '#94a3b8', marginTop: '2px' }}>
-                            📍 {activeMatch.lostItem?.location || 'Campus'}
+                            📍 {latestSolvedMatch.lostItem?.location || 'Campus'}
                           </div>
                         </div>
 
                         <div className="scanner-divider-badge">
-                          AI
+                          ✓
                         </div>
 
                         <div className="scanner-item-box">
-                          <span className="badge badge-info" style={{ fontSize: '0.65rem', padding: '0.15rem 0.45rem', marginBottom: '0.4rem' }}>
-                            Found Item
+                          <span className="badge badge-success" style={{ fontSize: '0.65rem', padding: '0.15rem 0.45rem', marginBottom: '0.4rem' }}>
+                            Found (Solved)
                           </span>
-                          {activeMatch.foundItem?.imageUrl ? (
-                            <img src={activeMatch.foundItem.imageUrl} alt={activeMatch.foundItem?.itemName || activeMatch.foundItem?.name} />
+                          {latestSolvedMatch.foundItem?.imageUrl ? (
+                            <img src={latestSolvedMatch.foundItem.imageUrl} alt={latestSolvedMatch.foundItem?.itemName || latestSolvedMatch.foundItem?.name} />
                           ) : (
                             <div style={{ height: '85px', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#334155', borderRadius: '8px', fontSize: '0.75rem' }}>No Photo</div>
                           )}
                           <div style={{ fontSize: '0.775rem', fontWeight: '700', color: '#f8fafc', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                            {activeMatch.foundItem?.itemName || activeMatch.foundItem?.name}
+                            {latestSolvedMatch.foundItem?.itemName || latestSolvedMatch.foundItem?.name}
                           </div>
                           <div style={{ fontSize: '0.7rem', color: '#94a3b8', marginTop: '2px' }}>
-                            📍 {activeMatch.foundItem?.location || 'Campus'}
+                            📍 {latestSolvedMatch.foundItem?.location || 'Campus'}
                           </div>
                         </div>
                       </div>
@@ -231,23 +239,26 @@ export default function Home({ currentUser, lostItems = [], foundItems = [], aiM
 
                     <div className="radar-confidence-meter">
                       <div className="confidence-header-row">
-                        <span className="confidence-label">Calculated Similarity Score:</span>
-                        <span className="confidence-value">{activeMatch.confidenceScore || activeMatch.similarityPercentage}% Match</span>
+                        <span className="confidence-label">Verified Match Confidence:</span>
+                        <span className="confidence-value">{latestSolvedScore}% Match</span>
                       </div>
                       <div className="progress-bar-container" style={{ height: '8px', background: 'rgba(255,255,255,0.1)' }}>
                         <div 
                           className="progress-bar-fill progress-high" 
-                          style={{ width: `${activeMatch.confidenceScore || activeMatch.similarityPercentage}%`, background: 'linear-gradient(90deg, #38bdf8 0%, #34d399 100%)' }} 
+                          style={{ width: `${latestSolvedScore}%`, background: 'linear-gradient(90deg, #34d399 0%, #10b981 100%)' }} 
                         />
                       </div>
                       <div style={{ marginTop: '0.5rem', fontSize: '0.75rem', color: '#94a3b8' }}>
-                        Calculated from owner's description, photos & location proximity.
+                        Case solved & verified by Admin on {latestSolvedMatch.resolutionDate || latestSolvedMatch.approvalDate || 'recent date'}.
+                        {latestSolvedMatch.imageScore !== null && latestSolvedMatch.imageScore !== undefined
+                          ? ` (Image: ${latestSolvedMatch.imageScore}% · Desc: ${latestSolvedMatch.descriptionScore ?? 0}%)`
+                          : ''}
                       </div>
                     </div>
 
                     <div style={{ marginTop: '1rem', textAlign: 'center' }}>
-                      <Link to="/ai-match" className="btn btn-outline-primary btn-sm" style={{ width: '100%', borderColor: 'rgba(56, 189, 248, 0.4)', color: '#38bdf8' }}>
-                        <Cpu size={14} /> Open Match Engine & View Breakdown <ArrowRight size={14} />
+                      <Link to="/ai-match" className="btn btn-outline-primary btn-sm" style={{ width: '100%', borderColor: 'rgba(52, 211, 153, 0.5)', color: '#34d399' }}>
+                        <CheckCircle2 size={14} /> View All Solved Cases ({solvedMatches.length}) <ArrowRight size={14} />
                       </Link>
                     </div>
                   </div>
@@ -543,7 +554,6 @@ export default function Home({ currentUser, lostItems = [], foundItems = [], aiM
       <section style={{ padding: '3.5rem 0', backgroundColor: '#ffffff' }}>
         <div className="container">
           <div style={{ textAlign: 'center', marginBottom: '3rem' }}>
-            <ObjectiveBadge text="Automated Asset Lifecycle" />
             <h2 style={{ fontSize: '2.15rem', fontWeight: '800', letterSpacing: '-0.02em', color: 'var(--text-main)', marginBottom: '0.65rem' }}>
               How SmartRecover Recovers Your Assets
             </h2>
@@ -687,57 +697,6 @@ export default function Home({ currentUser, lostItems = [], foundItems = [], aiM
                 </div>
               </div>
             </div>
-          </div>
-        </div>
-      </section>
-
-      {/* ===================================================================
-          7. CORE OBJECTIVES
-          =================================================================== */}
-      <section style={{ padding: '4rem 0', backgroundColor: 'var(--bg-light)' }}>
-        <div className="container">
-          <div style={{ textAlign: 'center', marginBottom: '3rem' }}>
-            <ObjectiveBadge objectiveNumber={4} />
-            <h2 style={{ fontSize: '2rem', fontWeight: '800', color: 'var(--text-main)', marginBottom: '0.5rem' }}>
-              System Architecture & Core Objectives
-            </h2>
-            <p style={{ color: 'var(--text-muted)' }}>
-              Automated multi-parameter matching, advertisement bulletin, and secure verification.
-            </p>
-          </div>
-
-          <div className="grid-2" style={{ gap: '1.5rem' }}>
-            {projectDetails.objectives.map((obj) => (
-              <div key={obj.id} className="card" style={{ display: 'flex', gap: '1.25rem', borderLeft: '4px solid var(--primary-color)' }}>
-                <div style={{ 
-                  width: '50px', 
-                  height: '50px', 
-                  borderRadius: '12px', 
-                  backgroundColor: 'var(--primary-light)', 
-                  color: 'var(--primary-color)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  flexShrink: 0
-                }}>
-                  {obj.id === 1 && <FilePlus size={26} />}
-                  {obj.id === 2 && <Cpu size={26} />}
-                  {obj.id === 3 && <CheckCircle2 size={26} />}
-                  {obj.id === 4 && <ShieldCheck size={26} />}
-                </div>
-                <div>
-                  <div style={{ fontSize: '0.75rem', fontWeight: '800', textTransform: 'uppercase', color: 'var(--primary-color)', marginBottom: '0.25rem' }}>
-                    Objective 0{obj.id}
-                  </div>
-                  <h3 style={{ fontSize: '1.15rem', fontWeight: '700', marginBottom: '0.5rem', color: 'var(--text-main)' }}>
-                    {obj.title.split(': ')[1] || obj.title}
-                  </h3>
-                  <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', lineHeight: '1.5' }}>
-                    {obj.description}
-                  </p>
-                </div>
-              </div>
-            ))}
           </div>
         </div>
       </section>

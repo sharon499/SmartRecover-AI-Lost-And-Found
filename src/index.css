@@ -172,21 +172,6 @@ a {
   font-weight: 500;
 }
 
-/* Objective Callout Badge */
-.objective-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.4rem 0.85rem;
-  background-color: #eff6ff;
-  border: 1px solid #bfdbfe;
-  color: #1e40af;
-  border-radius: 9999px;
-  font-size: 0.825rem;
-  font-weight: 600;
-  margin-bottom: 1rem;
-}
-
 /* Navbar */
 .navbar {
   height: 70px;

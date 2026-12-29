@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { UserPlus, Check, AlertCircle } from 'lucide-react';
-import ObjectiveBadge from '../components/ObjectiveBadge';
 
 export default function Register({ onRegister, registeredUsers = [] }) {
   const [formData, setFormData] = useState({
@@ -59,7 +58,7 @@ export default function Register({ onRegister, registeredUsers = [] }) {
     setSubmitted(true);
 
     setTimeout(() => {
-      navigate('/dashboard');
+      navigate('/home');
     }, 1200);
   };
 
@@ -67,7 +66,6 @@ export default function Register({ onRegister, registeredUsers = [] }) {
     <div style={{ padding: '3rem 0', minHeight: 'calc(100vh - 140px)', backgroundColor: 'var(--bg-light)' }}>
       <div className="container" style={{ maxWidth: '540px' }}>
         <div style={{ textAlign: 'center', marginBottom: '1.5rem' }}>
-          <ObjectiveBadge text="Student Registration for Ownership Claims" />
           <h2 style={{ fontSize: '1.75rem', fontWeight: '700' }}>Student Registration</h2>
           <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem' }}>
             Register your verified University Identity for seamless Lost & Found tracking

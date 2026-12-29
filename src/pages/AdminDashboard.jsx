@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import Sidebar from '../components/Sidebar';
-import ObjectiveBadge from '../components/ObjectiveBadge';
 import { StatCard } from '../components/Card';
 import Table from '../components/Table';
+import SolvedCaseDetails from '../components/SolvedCaseDetails';
 import { 
   FileQuestion, 
   FileCheck, 
@@ -35,7 +35,12 @@ import {
   HelpCircle,
   Filter,
   ArrowUpDown,
-  AlertTriangle
+  AlertTriangle,
+  Info,
+  Database,
+  Download,
+  Upload,
+  History
 } from 'lucide-react';
 import { CASE_STATUS } from '../services/caseService';
 
@@ -49,6 +54,10 @@ export default function AdminDashboard({
   userRewards = [], 
   aiMatches = [], 
   unmatchedReports = [],
+  auditLog = [],
+  dbStats = { engine: 'IndexedDB (Free Built-In Database)', dbName: 'SmartRecoverDB v1', connected: false, counts: {} },
+  onExportBackup,
+  onImportBackup,
   onApproveFoundItem, 
   onApproveLostItem, 
   onUpdateClaimStatus, 
@@ -74,6 +83,35 @@ export default function AdminDashboard({
   const [rejectReason, setRejectReason] = useState('Physical appearance / color finish differs upon inspection');
   const [infoModalMatch, setInfoModalMatch] = useState(null);
   const [infoInquiry, setInfoInquiry] = useState('Please provide serial number, purchase receipt, or distinctive markings.');
+  const [userInfoModal, setUserInfoModal] = useState(null);
+
+  // Build complete reporter details for the AI Matching Queue Info button
+  const openUserInfoModal = (match, side) => {
+    const isLost = side === 'lost';
+    const item = isLost ? match.lostItem : match.foundItem;
+    const rawName = isLost ? (item?.reportedBy || item?.studentName) : (item?.foundBy || item?.studentName);
+    const rawUsn = (isLost ? (item?.reportedByUsn || item?.usn) : (item?.foundByUsn || item?.usn)) || '';
+    const regUser = registeredUsers.find(
+      (u) => rawUsn && u.usn && u.usn.toUpperCase() === rawUsn.toUpperCase()
+    );
+
+    setUserInfoModal({
+      roleLabel: isLost ? 'Lost Item Reporter' : 'Found Item Reporter',
+      isLost,
+      matchId: match.matchId,
+      reportId: item?.id || (isLost ? match.lostReportId : match.foundReportId) || 'N/A',
+      name: rawName || regUser?.name || 'Student',
+      usn: rawUsn ? rawUsn.toUpperCase() : (regUser?.usn || 'N/A'),
+      phone: item?.contactPhone || item?.phone || regUser?.phone || '',
+      email: item?.contactEmail || item?.email || regUser?.email || '',
+      department: item?.department || regUser?.department || 'Not specified',
+      itemName: item?.itemName || item?.name || 'N/A',
+      location: item?.location || 'Not specified',
+      date: item?.date || 'N/A',
+      timeReceived: item?.timeReceived || '',
+      status: item?.status || match.status || 'Active'
+    });
+  };
 
   // Role Protection Check: If not admin, show restricted view
   if (currentUser && currentUser.role !== 'admin') {
@@ -258,7 +296,6 @@ export default function AdminDashboard({
         {/* Header with Title and Reset Button */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '1.75rem', flexWrap: 'wrap', gap: '1rem' }}>
           <div>
-            <ObjectiveBadge objectiveNumber={4} />
             <h1 className="page-title">Admin Governance & AI Matching Center</h1>
             <p className="page-subtitle">
               Central administrative hub for multi-factor AI match auditing, side-by-side reverification, and final case authorization.
@@ -354,6 +391,19 @@ export default function AdminDashboard({
           >
             <Award size={18} />
             <span>Issued Rewards ({userRewards.length})</span>
+          </button>
+
+          <button 
+            className={`tab-btn ${adminTab === 'database_history' ? 'active' : ''}`}
+            onClick={() => setAdminTab('database_history')}
+          >
+            <Database size={18} style={{ color: '#0284c7' }} />
+            <span>Solved Records & Database</span>
+            {solvedMatches.length > 0 && (
+              <span className="tab-counter" style={{ backgroundColor: '#dcfce7', color: '#15803d' }}>
+                {solvedMatches.length}
+              </span>
+            )}
           </button>
         </div>
 
@@ -509,7 +559,7 @@ export default function AdminDashboard({
                   </div>
                 ) : (
                   filteredMatches.map((match) => {
-                    const confidence = match.confidenceScore || match.similarityPercentage || 75;
+                    const confidence = match.confidenceScore ?? match.similarityPercentage ?? 0;
                     const evalTime = match.evaluationTimestamp 
                       ? new Date(match.evaluationTimestamp).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) 
                       : 'Recent';
@@ -570,7 +620,31 @@ export default function AdminDashboard({
                               <span className="badge badge-warning" style={{ fontSize: '0.7rem', marginBottom: '0.25rem' }}>Reported Lost</span>
                               <h4 style={{ fontSize: '0.95rem', fontWeight: '700', marginBottom: '0.2rem' }}>{match.lostItem?.itemName || match.lostItem?.name}</h4>
                               <p style={{ color: 'var(--text-muted)', margin: '0 0 0.2rem 0' }}>📍 {match.lostItem?.location}</p>
-                              <p style={{ color: 'var(--text-muted)', margin: '0 0 0.4rem 0' }}>👤 {match.lostItem?.reportedBy} ({match.lostItem?.reportedByUsn || match.lostItem?.usn})</p>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap', margin: '0 0 0.4rem 0' }}>
+                                <span style={{ color: 'var(--text-muted)' }}>
+                                  👤 <strong>{match.lostItem?.reportedBy || 'Student'}</strong>
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => openUserInfoModal(match, 'lost')}
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '0.2rem',
+                                    padding: '0.12rem 0.45rem',
+                                    fontSize: '0.7rem',
+                                    fontWeight: '700',
+                                    color: '#1d4ed8',
+                                    backgroundColor: '#eff6ff',
+                                    border: '1px solid #bfdbfe',
+                                    borderRadius: '9999px',
+                                    cursor: 'pointer'
+                                  }}
+                                  title="View lost item reporter details"
+                                >
+                                  <Info size={11} /> Info
+                                </button>
+                              </div>
                               <div style={{ padding: '0.4rem 0.6rem', backgroundColor: '#ffffff', borderRadius: '6px', border: '1px solid #e2e8f0', color: '#334155' }}>
                                 <strong>Description:</strong> "{match.lostItem?.description || 'N/A'}"
                               </div>
@@ -588,7 +662,31 @@ export default function AdminDashboard({
                               <span className="badge badge-info" style={{ fontSize: '0.7rem', marginBottom: '0.25rem' }}>Reported Found</span>
                               <h4 style={{ fontSize: '0.95rem', fontWeight: '700', marginBottom: '0.2rem' }}>{match.foundItem?.itemName || match.foundItem?.name}</h4>
                               <p style={{ color: 'var(--text-muted)', margin: '0 0 0.2rem 0' }}>📍 {match.foundItem?.location}</p>
-                              <p style={{ color: 'var(--text-muted)', margin: '0 0 0.4rem 0' }}>👤 Found By: {match.foundItem?.foundBy} ({match.foundItem?.foundByUsn || match.foundItem?.usn})</p>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap', margin: '0 0 0.4rem 0' }}>
+                                <span style={{ color: 'var(--text-muted)' }}>
+                                  👤 <strong>{match.foundItem?.foundBy || 'Student'}</strong>
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => openUserInfoModal(match, 'found')}
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '0.2rem',
+                                    padding: '0.12rem 0.45rem',
+                                    fontSize: '0.7rem',
+                                    fontWeight: '700',
+                                    color: '#047857',
+                                    backgroundColor: '#ecfdf5',
+                                    border: '1px solid #a7f3d0',
+                                    borderRadius: '9999px',
+                                    cursor: 'pointer'
+                                  }}
+                                  title="View found item reporter details"
+                                >
+                                  <Info size={11} /> Info
+                                </button>
+                              </div>
                               <div style={{ padding: '0.4rem 0.6rem', backgroundColor: '#ffffff', borderRadius: '6px', border: '1px solid #e2e8f0', color: '#334155' }}>
                                 <strong>Description:</strong> "{match.foundItem?.description || 'N/A'}"
                               </div>
@@ -600,13 +698,13 @@ export default function AdminDashboard({
                             <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap' }}>
                               <span style={{ fontSize: '0.785rem', fontWeight: '700', color: '#475569' }}>Calculated Scores:</span>
                               <span style={{ fontSize: '0.785rem', padding: '0.15rem 0.5rem', borderRadius: '4px', backgroundColor: '#f1f5f9' }}>
-                                📸 Image: <strong>{match.imageScore ? `${match.imageScore}%` : 'N/A'}</strong>
+                                📸 Image: <strong>{match.imageScore !== null && match.imageScore !== undefined ? `${match.imageScore}%` : 'N/A'}</strong>
                               </span>
                               <span style={{ fontSize: '0.785rem', padding: '0.15rem 0.5rem', borderRadius: '4px', backgroundColor: '#f1f5f9' }}>
-                                📝 Description: <strong>{match.descriptionScore || 0}%</strong>
+                                📝 Description: <strong>{match.descriptionScore ?? 0}%</strong>
                               </span>
                               <span style={{ fontSize: '0.785rem', padding: '0.15rem 0.5rem', borderRadius: '4px', backgroundColor: '#f1f5f9' }}>
-                                📍 Location: <strong>{match.locationScore || 0}%</strong>
+                                📍 Location: <strong>{match.locationScore !== null && match.locationScore !== undefined ? `${match.locationScore}%` : 'N/A'}</strong>
                               </span>
                             </div>
 
@@ -1059,6 +1157,142 @@ export default function AdminDashboard({
         )}
 
         {/* ===================================================================
+            TAB 6: SOLVED RECORDS, AUDIT HISTORY & FREE DATABASE (INDEXEDDB)
+            =================================================================== */}
+        {adminTab === 'database_history' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+            {/* Database Status & Backup Panel */}
+            <div className="card" style={{ borderTop: '4px solid #0284c7' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem', marginBottom: '1.25rem' }}>
+                <div>
+                  <h3 style={{ fontSize: '1.2rem', fontWeight: '800', display: 'flex', alignItems: 'center', gap: '0.5rem', margin: 0 }}>
+                    <Database size={20} style={{ color: '#0284c7' }} />
+                    {dbStats.engine || 'IndexedDB (Free Built-In Database)'}
+                  </h3>
+                  <p style={{ fontSize: '0.84rem', color: 'var(--text-muted)', marginTop: '0.25rem' }}>
+                    Database: <strong>{dbStats.dbName || 'SmartRecoverDB v1'}</strong> • Status:{' '}
+                    <span style={{ color: dbStats.connected ? '#16a34a' : '#d97706', fontWeight: '700' }}>
+                      {dbStats.connected ? '● Connected & Recording Everything' : '● localStorage Fallback'}
+                    </span>
+                  </p>
+                </div>
+
+                <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
+                  {onExportBackup && (
+                    <button
+                      type="button"
+                      onClick={() => onExportBackup()}
+                      className="btn btn-primary btn-sm"
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
+                    >
+                      <Download size={14} /> Export DB Backup (.json)
+                    </button>
+                  )}
+                  {onImportBackup && (
+                    <label
+                      className="btn btn-secondary btn-sm"
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', cursor: 'pointer', margin: 0 }}
+                    >
+                      <Upload size={14} /> Restore Backup
+                      <input
+                        type="file"
+                        accept=".json,application/json"
+                        style={{ display: 'none' }}
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          try {
+                            await onImportBackup(file);
+                            alert('Database backup restored successfully.');
+                          } catch (err) {
+                            alert(`Backup restore failed: ${err.message}`);
+                          } finally {
+                            e.target.value = '';
+                          }
+                        }}
+                      />
+                    </label>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid-4" style={{ gap: '0.75rem' }}>
+                {[
+                  { label: 'Users Table', count: dbStats.counts?.users ?? registeredUsers.length },
+                  { label: 'Lost Items Table', count: dbStats.counts?.lost_items ?? lostItems.length },
+                  { label: 'Found Items Table', count: dbStats.counts?.found_items ?? foundItems.length },
+                  { label: 'AI Matches Table', count: dbStats.counts?.ai_matches ?? aiMatches.length },
+                  { label: 'Solved Cases', count: solvedMatches.length },
+                  { label: 'Claims Table', count: dbStats.counts?.claims ?? claims.length },
+                  { label: 'Rewards Table', count: dbStats.counts?.rewards ?? userRewards.length },
+                  { label: 'Audit Log Entries', count: dbStats.counts?.audit_log ?? auditLog.length }
+                ].map((stat) => (
+                  <div key={stat.label} style={{ padding: '0.75rem', backgroundColor: '#f8fafc', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
+                    <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: '700', textTransform: 'uppercase' }}>{stat.label}</div>
+                    <div style={{ fontSize: '1.35rem', fontWeight: '800', color: '#0f172a', marginTop: '0.15rem' }}>{stat.count}</div>
+                  </div>
+                ))}
+              </div>
+              <p style={{ fontSize: '0.76rem', color: 'var(--text-muted)', marginTop: '0.85rem', marginBottom: 0 }}>
+                All records and photos persist locally inside your browser&apos;s free <strong>IndexedDB</strong> storage (hundreds of MB capacity). For multi-device cloud syncing, a free PostgreSQL schema is ready at <code>supabase/schema.sql</code>.
+              </p>
+            </div>
+
+            {/* Full Solved Cases Archive */}
+            <div>
+              <h3 style={{ fontSize: '1.2rem', fontWeight: '800', color: '#15803d', display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.85rem' }}>
+                <CheckCircle2 size={20} /> Complete Solved Cases Archive ({solvedMatches.length})
+              </h3>
+              {solvedMatches.length === 0 ? (
+                <div className="card" style={{ textAlign: 'center', padding: '2.5rem 1.5rem' }}>
+                  <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', margin: 0 }}>
+                    No solved cases recorded yet. Once you approve a verified match, every detail, score, contact record, reward voucher, and timeline event will be permanently archived here.
+                  </p>
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+                  {solvedMatches.map((match) => (
+                    <SolvedCaseDetails
+                      key={match.matchId}
+                      match={match}
+                      currentUser={currentUser}
+                      registeredUsers={registeredUsers}
+                      userRewards={userRewards}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* System Audit Log Table */}
+            <div className="card">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap', gap: '0.5rem' }}>
+                <div>
+                  <h3 style={{ fontSize: '1.15rem', fontWeight: '800', display: 'flex', alignItems: 'center', gap: '0.45rem', margin: 0 }}>
+                    <History size={18} style={{ color: '#475569' }} /> Complete System Audit Log
+                  </h3>
+                  <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginTop: '0.15rem' }}>
+                    Permanent timestamped record of every report, verification, rejection, approval, reward, and backup action.
+                  </p>
+                </div>
+                <span className="badge badge-info">{auditLog.length} Events</span>
+              </div>
+              <Table
+                columns={[
+                  { header: 'Timestamp', render: (row) => <span style={{ fontSize: '0.78rem', whiteSpace: 'nowrap' }}>{row.displayTime || row.timestamp}</span> },
+                  { header: 'Event', render: (row) => <span className="badge badge-primary" style={{ fontSize: '0.7rem' }}>{row.action}</span> },
+                  { header: 'Target ID', render: (row) => <strong style={{ fontSize: '0.8rem' }}>{row.targetId || '—'}</strong> },
+                  { header: 'Actor', render: (row) => <span style={{ fontSize: '0.82rem' }}>{row.actor}</span> },
+                  { header: 'Details', render: (row) => <span style={{ fontSize: '0.8rem', color: '#334155' }}>{row.details}</span> }
+                ]}
+                data={auditLog}
+                emptyMessage="No audit log entries recorded yet. Submit a report or take an admin action to start recording."
+              />
+            </div>
+          </div>
+        )}
+
+        {/* ===================================================================
             MODAL 1: REJECT MATCH MODAL (WITH REASON SELECTION & AUDIT)
             =================================================================== */}
         {rejectModalMatch && (
@@ -1222,6 +1456,87 @@ export default function AdminDashboard({
               <div style={{ marginTop: '1.25rem', display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
                 <button onClick={() => setSelectedItem(null)} className="btn btn-secondary btn-sm">
                   Close Dossier
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ===================================================================
+            MODAL 4: REPORTER USER INFO POPUP (AI MATCHING QUEUE)
+            =================================================================== */}
+        {userInfoModal && (
+          <div className="modal-overlay" onClick={() => setUserInfoModal(null)}>
+            <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '460px' }}>
+              <div className="modal-header">
+                <h3 className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                  <User size={18} style={{ color: userInfoModal.isLost ? '#d97706' : '#059669' }} />
+                  {userInfoModal.roleLabel} Details
+                </h3>
+                <button className="close-btn" onClick={() => setUserInfoModal(null)}><X size={20} /></button>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem', fontSize: '0.875rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.4rem' }}>
+                  <span className={`badge ${userInfoModal.isLost ? 'badge-warning' : 'badge-success'}`}>
+                    {userInfoModal.roleLabel}
+                  </span>
+                  <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                    Match: <strong>{userInfoModal.matchId}</strong> • Report: <strong>{userInfoModal.reportId}</strong>
+                  </span>
+                </div>
+
+                <div style={{ padding: '0.9rem', backgroundColor: '#f8fafc', borderRadius: '8px', border: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+                  <div>
+                    <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: '700' }}>Full Name</span>
+                    <div style={{ fontWeight: '700', color: 'var(--text-main)' }}>{userInfoModal.name}</div>
+                  </div>
+                  <div className="grid-2" style={{ gap: '0.6rem' }}>
+                    <div>
+                      <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: '700' }}>USN</span>
+                      <div style={{ fontWeight: '600', color: 'var(--primary-color)' }}>{userInfoModal.usn}</div>
+                    </div>
+                    <div>
+                      <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: '700' }}>Department</span>
+                      <div style={{ fontWeight: '600' }}>{userInfoModal.department}</div>
+                    </div>
+                  </div>
+                  <div>
+                    <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: '700' }}>Phone Number</span>
+                    <div>
+                      {userInfoModal.phone ? (
+                        <a href={`tel:${userInfoModal.phone}`} style={{ color: '#16a34a', fontWeight: '700', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
+                          <Phone size={13} /> {userInfoModal.phone}
+                        </a>
+                      ) : (
+                        <span style={{ color: 'var(--text-muted)' }}>Not provided</span>
+                      )}
+                    </div>
+                  </div>
+                  <div>
+                    <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: '700' }}>Email Address</span>
+                    <div>
+                      {userInfoModal.email ? (
+                        <a href={`mailto:${userInfoModal.email}`} style={{ color: '#2563eb', fontWeight: '600', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
+                          <Mail size={13} /> {userInfoModal.email}
+                        </a>
+                      ) : (
+                        <span style={{ color: 'var(--text-muted)' }}>Not provided</span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div style={{ padding: '0.75rem', backgroundColor: '#eff6ff', borderRadius: '8px', border: '1px solid #bfdbfe', fontSize: '0.82rem', color: '#1e3a8a' }}>
+                  <div><strong>Item:</strong> {userInfoModal.itemName}</div>
+                  <div><strong>Location:</strong> {userInfoModal.location}</div>
+                  <div><strong>Date:</strong> {userInfoModal.timeReceived || userInfoModal.date}</div>
+                </div>
+              </div>
+
+              <div style={{ marginTop: '1.15rem', display: 'flex', justifyContent: 'flex-end' }}>
+                <button onClick={() => setUserInfoModal(null)} className="btn btn-secondary btn-sm">
+                  Close
                 </button>
               </div>
             </div>

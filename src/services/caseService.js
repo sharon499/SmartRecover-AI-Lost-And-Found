@@ -28,12 +28,37 @@ export function getPairKey(idA, idB) {
  * Enforces the strict minimum 2-criteria rule.
  * Identifies both Potential Matches and Match Not Found records.
  */
-export function evaluateAndSyncMatches(lostItems = [], foundItems = [], existingMatches = [], rejectedPairs = []) {
+export function evaluateAndSyncMatches(lostItems = [], foundItems = [], existingMatches = [], rejectedPairs = [], rewards = []) {
   const rejectedSet = new Set(rejectedPairs || []);
   const processedPairKeys = new Set();
   const qualifyingMatches = [];
   const matchedLostIds = new Set();
   const matchedFoundIds = new Set();
+  const closestRejectionLost = new Map();
+  const closestRejectionFound = new Map();
+
+  const lostById = new Map(lostItems.filter(Boolean).map((i) => [i.id, i]));
+  const foundById = new Map(foundItems.filter(Boolean).map((i) => [i.id, i]));
+
+  const isSolvedItem = (item) => {
+    if (!item) return false;
+    if (item.solved === true) return true;
+    const s = String(item.status || '').toLowerCase();
+    return s.includes('solved') || s.includes('retrieved') || s.includes('handed over');
+  };
+
+  const recordClosestRejection = (map, reportId, otherId, evaluation) => {
+    const prev = map.get(reportId);
+    const score = evaluation.confidenceScore || 0;
+    if (!prev || evaluation.rejectionCode === 'IMAGE_MISMATCH' && prev.code !== 'IMAGE_MISMATCH' || score > prev.score) {
+      map.set(reportId, {
+        otherId,
+        code: evaluation.rejectionCode,
+        score,
+        reason: evaluation.rejectionReason
+      });
+    }
+  };
 
   // Create lookup for existing matches to preserve advanced workflow status
   const existingMap = new Map();
@@ -43,8 +68,8 @@ export function evaluateAndSyncMatches(lostItems = [], foundItems = [], existing
   }
 
   // Active (unsolved) reports only
-  const activeLost = lostItems.filter(item => !item.solved && item.status !== 'Case Solved & Retrieved');
-  const activeFound = foundItems.filter(item => !item.solved && item.status !== 'Case Solved & Handed Over');
+  const activeLost = lostItems.filter(item => !isSolvedItem(item));
+  const activeFound = foundItems.filter(item => !isSolvedItem(item));
 
   for (const lost of activeLost) {
     for (const found of activeFound) {
@@ -84,6 +109,8 @@ export function evaluateAndSyncMatches(lostItems = [], foundItems = [], existing
           imageScore: evaluation.imageScore,
           descriptionScore: evaluation.descriptionScore,
           locationScore: evaluation.locationScore,
+          weightsUsed: evaluation.weightsUsed,
+          imageMetrics: evaluation.imageMetrics || null,
           satisfiedCriteria: evaluation.satisfiedCriteria,
           breakdown: evaluation.breakdown,
           status: existing?.status || CASE_STATUS.POTENTIAL_MATCH,
@@ -103,16 +130,176 @@ export function evaluateAndSyncMatches(lostItems = [], foundItems = [], existing
         };
 
         qualifyingMatches.push(newMatchRecord);
+      } else {
+        recordClosestRejection(closestRejectionLost, lost.id, found.id, evaluation);
+        recordClosestRejection(closestRejectionFound, found.id, lost.id, evaluation);
       }
     }
   }
 
-  // Preserve any already solved or historical matches not in the active loop
+  // Preserve any already solved or historical matches not in the active loop,
+  // re-hydrating latest lostItem / foundItem records (including photos) from source lists.
+  const preservedLostIds = new Set();
+  const preservedFoundIds = new Set();
   for (const m of existingMatches) {
-    const key = getPairKey(m.lostReportId || m.lostItem?.id, m.foundReportId || m.foundItem?.id);
+    const lId = m.lostReportId || m.lostItem?.id;
+    const fId = m.foundReportId || m.foundItem?.id;
+    const key = getPairKey(lId, fId);
     if (!processedPairKeys.has(key)) {
-      qualifyingMatches.push(m);
+      const latestLost = lId && lostById.has(lId) ? lostById.get(lId) : null;
+      const latestFound = fId && foundById.has(fId) ? foundById.get(fId) : null;
+      const hydratedLost = latestLost
+        ? { ...m.lostItem, ...latestLost, imageUrl: latestLost.imageUrl || m.lostItem?.imageUrl || null }
+        : m.lostItem;
+      const hydratedFound = latestFound
+        ? { ...m.foundItem, ...latestFound, imageUrl: latestFound.imageUrl || m.foundItem?.imageUrl || null }
+        : m.foundItem;
+      const isPairSolved = m.solved === true || m.status === CASE_STATUS.SOLVED || isSolvedItem(hydratedLost) || isSolvedItem(hydratedFound);
+
+      qualifyingMatches.push({
+        ...m,
+        status: isPairSolved ? CASE_STATUS.SOLVED : m.status,
+        solved: isPairSolved ? true : m.solved,
+        adminApproved: isPairSolved ? true : m.adminApproved,
+        lostItem: hydratedLost,
+        foundItem: hydratedFound
+      });
+      if (key) processedPairKeys.add(key);
     }
+    if (lId) preservedLostIds.add(lId);
+    if (fId) preservedFoundIds.add(fId);
+  }
+
+  // Self-healing reconciliation:
+  // If a lost/found report is already marked Solved (e.g. lost from localStorage quota overflow
+  // before IndexedDB was added), automatically reconstruct its solved AI match record so it
+  // always appears in AI Matches, Student Dashboard, My Activities, and Admin Solved Records.
+  const solvedLostItems = lostItems.filter((item) => isSolvedItem(item) && !preservedLostIds.has(item.id));
+  const solvedFoundItems = foundItems.filter((item) => isSolvedItem(item));
+
+  for (const lost of solvedLostItems) {
+    // Locate paired found item via explicit link first, then matching solved found item
+    let pairedFound =
+      (lost.matchedWithFoundId && foundById.get(lost.matchedWithFoundId)) ||
+      (lost.matchId && foundItems.find((f) => f.matchId === lost.matchId)) ||
+      solvedFoundItems.find((f) => f.matchedWithLostId === lost.id) ||
+      null;
+
+    if (!pairedFound) {
+      const unusedSolvedFound = solvedFoundItems.filter((f) => !preservedFoundIds.has(f.id));
+      pairedFound = unusedSolvedFound.find(
+        (f) => f.resolutionDate && lost.resolutionDate && f.resolutionDate === lost.resolutionDate
+      ) || unusedSolvedFound[0] || null;
+    }
+
+    const evalRes = pairedFound ? evaluateMatchCandidate(lost, pairedFound) : null;
+    const matchId = lost.matchId || pairedFound?.matchId || `AIM-REC-${lost.id.replace(/[^0-9]/g, '') || Math.floor(100 + Math.random() * 899)}`;
+    const score = evalRes?.confidenceScore ?? lost.matchPercentage ?? pairedFound?.matchPercentage ?? 0;
+    const reward = rewards.find((r) => r.matchId === matchId) ||
+      (pairedFound ? rewards.find((r) => (r.awardedToUsn || r.usn || '').toUpperCase() === (pairedFound.foundByUsn || pairedFound.usn || '').toUpperCase() && r.itemReported === pairedFound.itemName) : null) ||
+      null;
+
+    qualifyingMatches.push({
+      matchId,
+      lostReportId: lost.id,
+      foundReportId: pairedFound?.id || null,
+      lostItem: lost,
+      foundItem: pairedFound || {
+        id: lost.matchedWithFoundId || 'FOUND-RECORD',
+        itemName: lost.itemName,
+        category: lost.category,
+        description: lost.solutionNote || 'Item retrieved and marked Solved by Campus Administration.',
+        location: lost.location,
+        date: lost.resolutionDate || lost.date,
+        foundBy: 'Campus Security / Verified Finder',
+        imageUrl: null
+      },
+      confidenceScore: score,
+      similarityPercentage: score,
+      imageScore: evalRes?.imageScore ?? null,
+      descriptionScore: evalRes?.descriptionScore ?? 0,
+      locationScore: evalRes?.locationScore ?? null,
+      weightsUsed: evalRes?.weightsUsed || null,
+      imageMetrics: evalRes?.imageMetrics || null,
+      satisfiedCriteria: evalRes?.satisfiedCriteria || ['Admin Verified Resolution'],
+      breakdown: evalRes?.breakdown || {
+        imageScore: 'N/A',
+        descriptionScore: `${evalRes?.descriptionScore ?? 0}%`,
+        locationScore: 'N/A',
+        criteriaSummary: 'Admin Verified Resolution'
+      },
+      status: CASE_STATUS.SOLVED,
+      solved: true,
+      adminApproved: true,
+      verifiedBy: 'Campus Security & Administration',
+      verificationDate: lost.resolutionDate || lost.date || 'Verified',
+      approvedBy: 'Campus Administration',
+      approvalDate: lost.resolutionDate || lost.date || 'Solved',
+      resolutionDate: lost.resolutionDate || lost.date || new Date().toISOString().split('T')[0],
+      rewardIssued: reward,
+      evaluationTimestamp: lost.timeReceived || new Date().toISOString(),
+      actionHistory: [
+        {
+          action: 'RECORD_RECONSTRUCTED',
+          by: 'SmartRecoverDB',
+          timestamp: new Date().toISOString(),
+          note: `Recovered solved case record for ${lost.id}${pairedFound ? ` ↔ ${pairedFound.id}` : ''} so it remains visible across AI Matching & dashboards.`
+        }
+      ]
+    });
+
+    preservedLostIds.add(lost.id);
+    if (pairedFound?.id) preservedFoundIds.add(pairedFound.id);
+  }
+
+  // Also reconstruct any orphaned solved found item without a paired lost item match
+  const orphanedSolvedFound = solvedFoundItems.filter((item) => !preservedFoundIds.has(item.id));
+  for (const found of orphanedSolvedFound) {
+    const matchId = found.matchId || `AIM-REC-${found.id.replace(/[^0-9]/g, '') || Math.floor(100 + Math.random() * 899)}`;
+    const score = found.matchPercentage ?? 0;
+    const reward = rewards.find((r) => r.matchId === matchId) || null;
+    qualifyingMatches.push({
+      matchId,
+      lostReportId: found.matchedWithLostId || null,
+      foundReportId: found.id,
+      lostItem: {
+        id: found.matchedWithLostId || 'LOST-RECORD',
+        itemName: found.itemName,
+        category: found.category,
+        description: found.solutionNote || 'Asset reclaimed and marked Solved by Campus Administration.',
+        location: found.location,
+        date: found.resolutionDate || found.date,
+        reportedBy: 'Verified Owner',
+        imageUrl: found.imageUrl || null
+      },
+      foundItem: found,
+      confidenceScore: score,
+      similarityPercentage: score,
+      imageScore: null,
+      descriptionScore: 0,
+      locationScore: null,
+      satisfiedCriteria: ['Admin Verified Resolution'],
+      breakdown: { imageScore: 'N/A', descriptionScore: 'N/A', locationScore: 'N/A', criteriaSummary: 'Admin Verified Resolution' },
+      status: CASE_STATUS.SOLVED,
+      solved: true,
+      adminApproved: true,
+      verifiedBy: 'Campus Security & Administration',
+      verificationDate: found.resolutionDate || found.date || 'Verified',
+      approvedBy: 'Campus Administration',
+      approvalDate: found.resolutionDate || found.date || 'Solved',
+      resolutionDate: found.resolutionDate || found.date || new Date().toISOString().split('T')[0],
+      rewardIssued: reward,
+      evaluationTimestamp: found.timeReceived || new Date().toISOString(),
+      actionHistory: [
+        {
+          action: 'RECORD_RECONSTRUCTED',
+          by: 'SmartRecoverDB',
+          timestamp: new Date().toISOString(),
+          note: `Recovered solved case record for ${found.id}.`
+        }
+      ]
+    });
+    preservedFoundIds.add(found.id);
   }
 
   // Sort qualifying matches from highest to lowest confidence score
@@ -123,30 +310,38 @@ export function evaluateAndSyncMatches(lostItems = [], foundItems = [], existing
 
   for (const lost of activeLost) {
     if (!matchedLostIds.has(lost.id)) {
+      const closest = closestRejectionLost.get(lost.id);
       unmatchedReports.push({
         reportId: lost.id,
         type: 'Lost Item Report',
         item: lost,
         status: CASE_STATUS.MATCH_NOT_FOUND,
         evaluatedAgainstCount: activeFound.length,
+        rejectionCode: closest?.code || null,
         reason: activeFound.length === 0 
           ? 'No found item reports submitted in campus database yet.' 
-          : `Evaluated against ${activeFound.length} campus found items. No report satisfied the minimum 2-independent-criteria rule.`
+          : closest
+            ? `Evaluated against ${activeFound.length} campus found items. Closest candidate (${closest.otherId}) rejected — ${closest.reason}`
+            : `Evaluated against ${activeFound.length} campus found items. No report satisfied the required matching criteria.`
       });
     }
   }
 
   for (const found of activeFound) {
     if (!matchedFoundIds.has(found.id)) {
+      const closest = closestRejectionFound.get(found.id);
       unmatchedReports.push({
         reportId: found.id,
         type: 'Found Item Report',
         item: found,
         status: CASE_STATUS.MATCH_NOT_FOUND,
         evaluatedAgainstCount: activeLost.length,
+        rejectionCode: closest?.code || null,
         reason: activeLost.length === 0 
           ? 'No lost item complaints submitted in campus database yet.' 
-          : `Evaluated against ${activeLost.length} campus lost items. No report satisfied the minimum 2-independent-criteria rule.`
+          : closest
+            ? `Evaluated against ${activeLost.length} campus lost items. Closest candidate (${closest.otherId}) rejected — ${closest.reason}`
+            : `Evaluated against ${activeLost.length} campus lost items. No report satisfied the required matching criteria.`
       });
     }
   }
@@ -287,60 +482,7 @@ export function approveAndRewardCase(matchId, matches = [], lostItems = [], foun
   const lostId = targetMatch.lostReportId || targetMatch.lostItem?.id;
   const foundId = targetMatch.foundReportId || targetMatch.foundItem?.id;
 
-  // 1. Update Match Record
-  const updatedMatches = matches.map(m => {
-    if (m.matchId === matchId) {
-      return {
-        ...m,
-        status: CASE_STATUS.SOLVED,
-        solved: true,
-        approvedBy: adminUser.name || 'Prof. Dr. Admin Incharge',
-        approvalDate: formattedTime,
-        resolutionDate,
-        actionHistory: [
-          ...(m.actionHistory || []),
-          {
-            action: 'APPROVED_AND_REWARDED',
-            by: adminUser.name || 'Campus Administrator',
-            timestamp: now.toISOString(),
-            note: `Final authorization granted. Case officially marked as Solved. Reward coupon generated for founder.`
-          }
-        ]
-      };
-    }
-    return m;
-  });
-
-  // 2. Update Lost Items
-  const updatedLostItems = lostItems.map(item => {
-    if (item.id === lostId) {
-      return {
-        ...item,
-        status: 'Case Solved & Retrieved',
-        solved: true,
-        resolutionDate,
-        solutionNote: `Asset successfully retrieved and verified with Found Item (${foundId}). Case marked Solved by Admin.`
-      };
-    }
-    return item;
-  });
-
-  // 3. Update Found Items
-  const updatedFoundItems = foundItems.map(item => {
-    if (item.id === foundId) {
-      return {
-        ...item,
-        status: 'Case Solved & Handed Over',
-        solved: true,
-        rewardClaimed: true,
-        resolutionDate,
-        solutionNote: `Asset handed over to verified owner (${lostId}). Reward voucher issued to founder.`
-      };
-    }
-    return item;
-  });
-
-  // 4. Generate Founder Good Samaritan Reward
+  // 1. Generate Founder Good Samaritan Reward first so it can be attached to the solved match record
   const founderUsn = targetMatch.foundItem?.foundByUsn || targetMatch.foundItem?.usn || 'STUDENT';
   const newReward = {
     id: `RWD-${Math.floor(1000 + Math.random() * 9000)}`,
@@ -355,6 +497,68 @@ export function approveAndRewardCase(matchId, matches = [], lostItems = [], foun
     validity: 'Valid for 30 days at Central Campus Canteen',
     matchId
   };
+
+  // 2. Update Match Record (with complete resolution, approval, and reward details)
+  const updatedMatches = matches.map(m => {
+    if (m.matchId === matchId) {
+      return {
+        ...m,
+        status: CASE_STATUS.SOLVED,
+        solved: true,
+        approvedBy: adminUser.name || 'Prof. Dr. Admin Incharge',
+        approvalDate: formattedTime,
+        resolutionDate,
+        rewardIssued: newReward,
+        actionHistory: [
+          ...(m.actionHistory || []),
+          {
+            action: 'APPROVED_AND_REWARDED',
+            by: adminUser.name || 'Campus Administrator',
+            timestamp: now.toISOString(),
+            note: `Final authorization granted. Case officially marked as Solved. Reward voucher ${newReward.code} generated for ${founderUsn}.`
+          }
+        ]
+      };
+    }
+    return m;
+  });
+
+  // 3. Update Lost Items
+  const updatedLostItems = lostItems.map(item => {
+    if (item.id === lostId) {
+      return {
+        ...item,
+        status: 'Case Solved & Retrieved',
+        solved: true,
+        adminApproved: true,
+        resolutionDate,
+        matchId,
+        matchedWithFoundId: foundId,
+        matchPercentage: targetMatch.confidenceScore ?? targetMatch.similarityPercentage ?? 0,
+        solutionNote: `Asset successfully retrieved and verified with Found Item (${foundId}). Case marked Solved by Admin.`
+      };
+    }
+    return item;
+  });
+
+  // 4. Update Found Items
+  const updatedFoundItems = foundItems.map(item => {
+    if (item.id === foundId) {
+      return {
+        ...item,
+        status: 'Case Solved & Handed Over',
+        solved: true,
+        adminApproved: true,
+        rewardClaimed: true,
+        resolutionDate,
+        matchId,
+        matchedWithLostId: lostId,
+        matchPercentage: targetMatch.confidenceScore ?? targetMatch.similarityPercentage ?? 0,
+        solutionNote: `Asset handed over to verified owner (${lostId}). Reward voucher (${newReward.code}) issued to founder.`
+      };
+    }
+    return item;
+  });
 
   return {
     updatedMatches,
@@ -388,7 +592,7 @@ export function getPublicSolvedCases(matches = []) {
         lostLocation: genLostLocation,
         foundLocation: genFoundLocation,
         imageUrl: m.lostItem?.imageUrl || m.foundItem?.imageUrl || null,
-        confidenceScore: m.confidenceScore || m.similarityPercentage || 85,
+        confidenceScore: m.confidenceScore ?? m.similarityPercentage ?? 0,
         resolutionDate: m.resolutionDate || m.approvalDate || 'Recently Resolved',
         verifiedBy: m.verifiedBy || 'Campus Security & Administration',
         approvedBy: m.approvedBy || 'Administration Head',

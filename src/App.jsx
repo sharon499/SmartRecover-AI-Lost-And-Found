@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import Navbar from './components/Navbar';
 import Footer from './components/Footer';
@@ -34,6 +34,7 @@ import {
   clearAllCasesFromStorage
 } from './utils/storage';
 import { checkItemsMatch, calculateDualDescriptionScore } from './utils/aiMatcher';
+import { extractImageSignatureFromUrl, IMAGE_SIG_VERSION } from './utils/imageMatcher';
 import { 
   evaluateAndSyncMatches, 
   verifyMatch, 
@@ -43,6 +44,16 @@ import {
   getPublicSolvedCases,
   CASE_STATUS 
 } from './services/caseService';
+import {
+  DB_STORES,
+  getAllRecords,
+  replaceStoreRecords,
+  appendAuditEntry,
+  clearCaseStores,
+  getDatabaseStats,
+  exportDatabaseSnapshot,
+  importDatabaseSnapshot
+} from './services/database';
 
 export default function App() {
   const [registeredUsers, setRegisteredUsers] = useState(() => getInitialUsers());
@@ -51,39 +62,159 @@ export default function App() {
   const [foundItems, setFoundItems] = useState(() => getInitialFoundItems());
   const [claims, setClaims] = useState(() => getInitialClaims());
   const [userRewards, setUserRewards] = useState(() => getInitialRewards());
-  const [aiMatches, setAiMatches] = useState(() => getInitialAiMatches());
+  const [aiMatches, setAiMatches] = useState(() => {
+    const rawMatches = getInitialAiMatches();
+    const initialLost = getInitialLostItems();
+    const initialFound = getInitialFoundItems();
+    const lostById = new Map(initialLost.map((i) => [i.id, i]));
+    const foundById = new Map(initialFound.map((i) => [i.id, i]));
+    return rawMatches.map((m) => ({
+      ...m,
+      lostItem: lostById.get(m.lostReportId || m.lostItem?.id) || m.lostItem,
+      foundItem: foundById.get(m.foundReportId || m.foundItem?.id) || m.foundItem
+    }));
+  });
   const [notifications, setNotifications] = useState(() => getInitialNotifications());
   const [rejectedPairs, setRejectedPairs] = useState(() => getInitialRejectedPairs());
   const [unmatchedReports, setUnmatchedReports] = useState([]);
+  const [auditLog, setAuditLog] = useState([]);
+  const [dbStats, setDbStats] = useState({ engine: 'IndexedDB (Free Built-In Database)', dbName: 'SmartRecoverDB v1', connected: false, counts: {} });
+  const dbReadyRef = useRef(false);
 
   // Active popups
   const [activeMatchAlert, setActiveMatchAlert] = useState(null);
   const [activeToastNotification, setActiveToastNotification] = useState(null);
   const [openedScratchCard, setOpenedScratchCard] = useState(null);
+  const shownMatchAlertsRef = useRef(new Set());
 
-  // Sync all state to localStorage
+  // Hydrate full records & audit history from IndexedDB on initial mount
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const [
+          dbUsers,
+          dbLost,
+          dbFound,
+          dbMatches,
+          dbClaims,
+          dbRewards,
+          dbNotifs,
+          dbRejected,
+          dbAudit
+        ] = await Promise.all([
+          getAllRecords(DB_STORES.USERS),
+          getAllRecords(DB_STORES.LOST_ITEMS),
+          getAllRecords(DB_STORES.FOUND_ITEMS),
+          getAllRecords(DB_STORES.AI_MATCHES),
+          getAllRecords(DB_STORES.CLAIMS),
+          getAllRecords(DB_STORES.REWARDS),
+          getAllRecords(DB_STORES.NOTIFICATIONS),
+          getAllRecords(DB_STORES.REJECTED_PAIRS),
+          getAllRecords(DB_STORES.AUDIT_LOG)
+        ]);
+
+        if (cancelled) return;
+
+        // If IndexedDB is available and has records, prefer it (larger capacity & full history)
+        const hasDbData =
+          (dbUsers && dbUsers.length > 0) ||
+          (dbLost && dbLost.length > 0) ||
+          (dbFound && dbFound.length > 0) ||
+          (dbMatches && dbMatches.length > 0) ||
+          (dbAudit && dbAudit.length > 0);
+
+        if (hasDbData) {
+          if (dbUsers && dbUsers.length > 0) setRegisteredUsers(dbUsers);
+          if (dbLost && dbLost.length > 0) setLostItems(dbLost);
+          if (dbFound && dbFound.length > 0) setFoundItems(dbFound);
+          if (dbClaims && dbClaims.length > 0) setClaims(dbClaims);
+          if (dbRewards && dbRewards.length > 0) setUserRewards(dbRewards);
+          if (dbNotifs && dbNotifs.length > 0) setNotifications(dbNotifs);
+          if (dbRejected && dbRejected.length > 0) {
+            setRejectedPairs(dbRejected.map((r) => (typeof r === 'string' ? r : r.pairKey)).filter(Boolean));
+          }
+          if (dbMatches && dbMatches.length > 0) {
+            const lostById = new Map((dbLost || []).map((i) => [i.id, i]));
+            const foundById = new Map((dbFound || []).map((i) => [i.id, i]));
+            setAiMatches(
+              dbMatches.map((m) => ({
+                ...m,
+                lostItem: lostById.get(m.lostReportId || m.lostItem?.id) || m.lostItem,
+                foundItem: foundById.get(m.foundReportId || m.foundItem?.id) || m.foundItem
+              }))
+            );
+          }
+          if (dbAudit && dbAudit.length > 0) {
+            const sorted = [...dbAudit].sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+            setAuditLog(sorted);
+          }
+        } else {
+          // First-time IndexedDB initialization: seed from current state (e.g. initial users / migrated localStorage)
+          await Promise.all([
+            replaceStoreRecords(DB_STORES.USERS, registeredUsers),
+            replaceStoreRecords(DB_STORES.LOST_ITEMS, lostItems),
+            replaceStoreRecords(DB_STORES.FOUND_ITEMS, foundItems),
+            replaceStoreRecords(DB_STORES.AI_MATCHES, aiMatches),
+            replaceStoreRecords(DB_STORES.CLAIMS, claims),
+            replaceStoreRecords(DB_STORES.REWARDS, userRewards),
+            replaceStoreRecords(DB_STORES.NOTIFICATIONS, notifications),
+            replaceStoreRecords(DB_STORES.REJECTED_PAIRS, rejectedPairs)
+          ]);
+        }
+
+        const stats = await getDatabaseStats();
+        if (!cancelled) setDbStats(stats);
+      } finally {
+        dbReadyRef.current = true;
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Sync all state to localStorage (fast fallback) AND IndexedDB (primary free database)
   useEffect(() => {
     saveToStorage(STORAGE_KEYS.USERS, registeredUsers);
+    if (dbReadyRef.current) replaceStoreRecords(DB_STORES.USERS, registeredUsers);
   }, [registeredUsers]);
 
   useEffect(() => {
     saveToStorage(STORAGE_KEYS.LOST_ITEMS, lostItems);
+    if (dbReadyRef.current) replaceStoreRecords(DB_STORES.LOST_ITEMS, lostItems);
   }, [lostItems]);
 
   useEffect(() => {
     saveToStorage(STORAGE_KEYS.FOUND_ITEMS, foundItems);
+    if (dbReadyRef.current) replaceStoreRecords(DB_STORES.FOUND_ITEMS, foundItems);
   }, [foundItems]);
 
   useEffect(() => {
     saveToStorage(STORAGE_KEYS.CLAIMS, claims);
+    if (dbReadyRef.current) replaceStoreRecords(DB_STORES.CLAIMS, claims);
   }, [claims]);
 
   useEffect(() => {
     saveToStorage(STORAGE_KEYS.REWARDS, userRewards);
+    if (dbReadyRef.current) replaceStoreRecords(DB_STORES.REWARDS, userRewards);
   }, [userRewards]);
 
   useEffect(() => {
-    saveToStorage(STORAGE_KEYS.AI_MATCHES, aiMatches);
+    // Strip duplicated base64 imageUrl and imageSignature from aiMatches before saving to localStorage
+    // to prevent QuotaExceededError; IndexedDB stores the full structured match records!
+    const compactMatches = aiMatches.map((m) => ({
+      ...m,
+      lostItem: m.lostItem
+        ? { ...m.lostItem, imageUrl: m.lostItem.imageUrl?.startsWith('data:') ? null : m.lostItem.imageUrl, imageSignature: undefined }
+        : m.lostItem,
+      foundItem: m.foundItem
+        ? { ...m.foundItem, imageUrl: m.foundItem.imageUrl?.startsWith('data:') ? null : m.foundItem.imageUrl, imageSignature: undefined }
+        : m.foundItem
+    }));
+    saveToStorage(STORAGE_KEYS.AI_MATCHES, compactMatches);
+    if (dbReadyRef.current) replaceStoreRecords(DB_STORES.AI_MATCHES, aiMatches);
   }, [aiMatches]);
 
   useEffect(() => {
@@ -92,11 +223,26 @@ export default function App() {
 
   useEffect(() => {
     saveToStorage(STORAGE_KEYS.PENDING_NOTIFICATIONS, notifications);
+    if (dbReadyRef.current) replaceStoreRecords(DB_STORES.NOTIFICATIONS, notifications);
   }, [notifications]);
 
   useEffect(() => {
     saveToStorage(STORAGE_KEYS.REJECTED_PAIRS, rejectedPairs);
+    if (dbReadyRef.current) replaceStoreRecords(DB_STORES.REJECTED_PAIRS, rejectedPairs);
   }, [rejectedPairs]);
+
+  // Refresh live DB row counts whenever any table changes
+  useEffect(() => {
+    if (!dbReadyRef.current) return;
+    getDatabaseStats().then((stats) => setDbStats(stats));
+  }, [registeredUsers.length, lostItems.length, foundItems.length, aiMatches.length, claims.length, userRewards.length, auditLog.length]);
+
+  const logAuditEvent = async (action, targetId, details, actorOverride = null) => {
+    const actor = actorOverride || currentUser?.name || 'System';
+    const actorRole = currentUser?.role || 'system';
+    const entry = await appendAuditEntry({ action, actor, actorRole, targetId, details });
+    setAuditLog((prev) => [entry, ...prev]);
+  };
 
   // Check if current logged in student has an unread notification to show as auto-vanishing popup (3s)
   useEffect(() => {
@@ -113,32 +259,88 @@ export default function App() {
     }
   }, [currentUser, notifications]);
 
+  // Show a match popup when the app is opened or a user logs in if any of their items are matched
+  useEffect(() => {
+    if (!currentUser || currentUser.role !== 'student' || !currentUser.usn) {
+      return;
+    }
+
+    const currentUsn = currentUser.usn.toUpperCase();
+    const userMatches = aiMatches
+      .filter((m) => m && m.status !== CASE_STATUS.REJECTED)
+      .map((m) => {
+        const lostUsn = (m.lostItem?.reportedByUsn || m.lostItem?.usn || '').toUpperCase();
+        const foundUsn = (m.foundItem?.foundByUsn || m.foundItem?.usn || '').toUpperCase();
+        if (lostUsn && lostUsn === currentUsn) {
+          return { ...m, userRole: 'lost' };
+        }
+        if (foundUsn && foundUsn === currentUsn) {
+          return { ...m, userRole: 'found' };
+        }
+        return null;
+      })
+      .filter(Boolean);
+
+    if (userMatches.length === 0) return;
+
+    const unseenMatches = userMatches.filter(
+      (m) => !shownMatchAlertsRef.current.has(`${currentUsn}_${m.matchId}_${m.status || ''}`)
+    );
+
+    if (unseenMatches.length > 0 && !activeMatchAlert) {
+      // Pick the highest-confidence unseen match
+      const topMatch = [...unseenMatches].sort(
+        (a, b) => (b.confidenceScore ?? b.similarityPercentage ?? 0) - (a.confidenceScore ?? a.similarityPercentage ?? 0)
+      )[0];
+
+      // Mark all currently unseen matches for this session so dismissing doesn't loop
+      for (const m of unseenMatches) {
+        shownMatchAlertsRef.current.add(`${currentUsn}_${m.matchId}_${m.status || ''}`);
+      }
+
+      setActiveMatchAlert({
+        ...topMatch,
+        extraMatchCount: Math.max(0, userMatches.length - 1)
+      });
+    }
+  }, [currentUser, aiMatches, activeMatchAlert]);
+
   const handleLogin = (user) => {
+    shownMatchAlertsRef.current.clear();
+    setActiveMatchAlert(null);
+    setActiveToastNotification(null);
     setCurrentUser(user);
   };
 
   const handleLogout = () => {
+    shownMatchAlertsRef.current.clear();
+    setActiveMatchAlert(null);
+    setActiveToastNotification(null);
     setCurrentUser(null);
   };
 
   const handleRegister = (newUser) => {
     setRegisteredUsers(prev => [newUser, ...prev]);
     setCurrentUser(newUser);
+    logAuditEvent('USER_REGISTERED', newUser.usn || newUser.id, `New student registered: ${newUser.name} (${newUser.usn})`, newUser.name);
   };
 
   const handleAddLostItem = (newItem) => {
     setLostItems(prev => [newItem, ...prev]);
+    logAuditEvent('LOST_REPORT_SUBMITTED', newItem.id, `Lost report "${newItem.itemName}" at ${newItem.location} by ${newItem.reportedBy} (${newItem.reportedByUsn})`);
   };
 
   const handleAddFoundItem = (newItem) => {
     setFoundItems(prev => [newItem, ...prev]);
+    logAuditEvent('FOUND_REPORT_SUBMITTED', newItem.id, `Found report "${newItem.itemName}" at ${newItem.location} by ${newItem.foundBy} (${newItem.foundByUsn})`);
   };
 
   const handleAddClaim = (newClaim) => {
     setClaims(prev => [newClaim, ...prev]);
+    logAuditEvent('CLAIM_SUBMITTED', newClaim.claimId, `Ownership claim for "${newClaim.itemDetails}" submitted by ${newClaim.studentName} (${newClaim.usn})`);
   };
 
-  const handleClearAllCases = () => {
+  const handleClearAllCases = async () => {
     setLostItems([]);
     setFoundItems([]);
     setAiMatches([]);
@@ -149,38 +351,141 @@ export default function App() {
     setUnmatchedReports([]);
     setActiveMatchAlert(null);
     setActiveToastNotification(null);
+    shownMatchAlertsRef.current.clear();
     clearAllCasesFromStorage();
     saveToStorage(STORAGE_KEYS.REJECTED_PAIRS, []);
+    await clearCaseStores();
+    await logAuditEvent('ALL_CASES_CLEARED', 'SYSTEM', 'Administrator cleared all active and solved case records (user accounts & audit log retained).');
   };
 
-  // Automatic AI Matching System: Runs automatically whenever new reports are submitted,
-  // evaluates new reports against all available counterparts, enforces the strict 2-criteria rule,
-  // ranks qualifying matches by confidence, and updates unmatched reports with 'Match Not Found'.
+  const handleExportDatabaseBackup = async () => {
+    const snapshot = await exportDatabaseSnapshot();
+    const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `smartrecover-db-backup-${new Date().toISOString().split('T')[0]}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+    await logAuditEvent('DATABASE_BACKUP_EXPORTED', 'SmartRecoverDB', 'Full database JSON backup downloaded by administrator.');
+  };
+
+  const handleImportDatabaseBackup = async (file) => {
+    if (!file) return;
+    const text = await file.text();
+    const parsed = JSON.parse(text);
+    const tables = await importDatabaseSnapshot(parsed);
+    if (Array.isArray(tables.users) && tables.users.length > 0) setRegisteredUsers(tables.users);
+    if (Array.isArray(tables.lost_items)) setLostItems(tables.lost_items);
+    if (Array.isArray(tables.found_items)) setFoundItems(tables.found_items);
+    if (Array.isArray(tables.claims)) setClaims(tables.claims);
+    if (Array.isArray(tables.rewards)) setUserRewards(tables.rewards);
+    if (Array.isArray(tables.notifications)) setNotifications(tables.notifications);
+    if (Array.isArray(tables.rejected_pairs)) {
+      setRejectedPairs(tables.rejected_pairs.map((r) => (typeof r === 'string' ? r : r.pairKey)).filter(Boolean));
+    }
+    if (Array.isArray(tables.ai_matches)) {
+      const lostById = new Map((tables.lost_items || []).map((i) => [i.id, i]));
+      const foundById = new Map((tables.found_items || []).map((i) => [i.id, i]));
+      setAiMatches(
+        tables.ai_matches.map((m) => ({
+          ...m,
+          lostItem: lostById.get(m.lostReportId || m.lostItem?.id) || m.lostItem,
+          foundItem: foundById.get(m.foundReportId || m.foundItem?.id) || m.foundItem
+        }))
+      );
+    }
+    if (Array.isArray(tables.audit_log)) {
+      setAuditLog([...tables.audit_log].sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp)));
+    }
+    await logAuditEvent('DATABASE_BACKUP_RESTORED', 'SmartRecoverDB', `Restored backup from ${file.name}`);
+  };
+
+  // Backfill real pixel-level image signatures for any existing stored reports
+  // that have an imageUrl but no up-to-date signature (version === IMAGE_SIG_VERSION).
+  useEffect(() => {
+    let cancelled = false;
+    const lostNeedingSig = lostItems.filter(
+      (i) => i?.imageUrl && (!i.imageSignature || i.imageSignature.version !== IMAGE_SIG_VERSION)
+    );
+    const foundNeedingSig = foundItems.filter(
+      (i) => i?.imageUrl && (!i.imageSignature || i.imageSignature.version !== IMAGE_SIG_VERSION)
+    );
+    if (lostNeedingSig.length === 0 && foundNeedingSig.length === 0) return;
+
+    (async () => {
+      if (lostNeedingSig.length > 0) {
+        const updates = new Map();
+        for (const item of lostNeedingSig) {
+          const sig = await extractImageSignatureFromUrl(item.imageUrl);
+          if (sig) updates.set(item.id, sig);
+        }
+        if (!cancelled && updates.size > 0) {
+          setLostItems((prev) =>
+            prev.map((item) => (updates.has(item.id) ? { ...item, imageSignature: updates.get(item.id) } : item))
+          );
+        }
+      }
+      if (foundNeedingSig.length > 0) {
+        const updates = new Map();
+        for (const item of foundNeedingSig) {
+          const sig = await extractImageSignatureFromUrl(item.imageUrl);
+          if (sig) updates.set(item.id, sig);
+        }
+        if (!cancelled && updates.size > 0) {
+          setFoundItems((prev) =>
+            prev.map((item) => (updates.has(item.id) ? { ...item, imageSignature: updates.get(item.id) } : item))
+          );
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [lostItems, foundItems]);
+
+  // Automatic AI Matching System: Runs automatically whenever new reports or image signatures update,
+  // evaluates reports against all counterparts, enforces the strict image gate + 2-criteria rule,
+  // ranks qualifying matches by exact confidence, and updates unmatched reports with 'Match Not Found'.
   useEffect(() => {
     const { qualifyingMatches, unmatchedReports: unmatched } = evaluateAndSyncMatches(
       lostItems,
       foundItems,
       aiMatches,
-      rejectedPairs
+      rejectedPairs,
+      userRewards
     );
 
     const matchesChanged = 
       qualifyingMatches.length !== aiMatches.length ||
       qualifyingMatches.some((qm, idx) => {
         const em = aiMatches[idx];
-        return !em || qm.matchId !== em.matchId || qm.status !== em.status || qm.confidenceScore !== em.confidenceScore;
+        return (
+          !em ||
+          qm.matchId !== em.matchId ||
+          qm.status !== em.status ||
+          Boolean(qm.solved) !== Boolean(em.solved) ||
+          qm.confidenceScore !== em.confidenceScore ||
+          qm.imageScore !== em.imageScore ||
+          qm.descriptionScore !== em.descriptionScore ||
+          qm.locationScore !== em.locationScore ||
+          Boolean(qm.lostItem?.imageUrl) !== Boolean(em.lostItem?.imageUrl) ||
+          Boolean(qm.foundItem?.imageUrl) !== Boolean(em.foundItem?.imageUrl)
+        );
       });
 
     if (matchesChanged) {
       setAiMatches(qualifyingMatches);
     }
     setUnmatchedReports(unmatched);
-  }, [lostItems, foundItems, rejectedPairs]);
+  }, [lostItems, foundItems, rejectedPairs, userRewards]);
 
   // Stage 4: Admin Reverification Handlers
   const handleVerifyMatch = (matchId) => {
     const updated = verifyMatch(matchId, aiMatches, currentUser || { name: 'Campus Administrator' });
     setAiMatches(updated);
+    logAuditEvent('MATCH_VERIFIED', matchId, 'Administrator verified side-by-side match evidence and moved case to Pending Approval.');
   };
 
   const handleRejectMatch = (matchId, reason) => {
@@ -194,11 +499,13 @@ export default function App() {
     if (rejectedPairKey) {
       setRejectedPairs(prev => [...new Set([...prev, rejectedPairKey])]);
     }
+    logAuditEvent('MATCH_REJECTED', matchId, `Match rejected by Admin. Reason: ${reason}`);
   };
 
   const handleRequestMoreInfo = (matchId, inquiry) => {
     const updated = requestMoreInfo(matchId, inquiry, aiMatches, currentUser || { name: 'Campus Administrator' });
     setAiMatches(updated);
+    logAuditEvent('MORE_INFO_REQUESTED', matchId, `Admin requested additional proof: "${inquiry}"`);
   };
 
   // Stage 6: Final Approval & Reward Handler
@@ -230,6 +537,11 @@ export default function App() {
           ...prev
         ]);
       }
+      logAuditEvent(
+        'CASE_APPROVED_AND_SOLVED',
+        matchId,
+        `Case marked Solved. Reward voucher ${result.newReward?.code || 'issued'} awarded to ${result.newReward?.awardedToUsn || 'founder'}.`
+      );
     } catch (err) {
       alert(err.message);
     }
@@ -284,15 +596,7 @@ export default function App() {
     };
 
     setNotifications(prev => [founderNotification, ...prev]);
-
-    // 4. Check if this approved found item matches any lost items reported by other students
-    for (const lost of lostItems) {
-      const matchResult = checkItemsMatch(lost, foundItem);
-      if (matchResult) {
-        triggerMatchPair(lost, foundItem, matchResult);
-        break;
-      }
-    }
+    // Automatic AI matching useEffect handles matching via evaluateAndSyncMatches
   };
 
   // ADMIN ACTION 2: Approve Lost Item for AI Matching Search
@@ -308,15 +612,7 @@ export default function App() {
           } 
         : item
     ));
-
-    // 2. Check if any approved found item matches
-    for (const found of foundItems) {
-      const matchResult = checkItemsMatch(lostItem, found);
-      if (matchResult) {
-        triggerMatchPair(lostItem, found, matchResult);
-        break;
-      }
-    }
+    // Automatic AI matching useEffect handles matching via evaluateAndSyncMatches
   };
 
   // Helper to connect matched pair & Notify the user who reported the lost item
@@ -594,7 +890,7 @@ export default function App() {
             {/* Direct landing root route */}
             <Route 
               path="/" 
-              element={<Navigate to={currentUser ? (currentUser.role === 'admin' ? '/admin' : '/dashboard') : '/login'} replace />} 
+              element={<Navigate to={currentUser ? (currentUser.role === 'admin' ? '/admin' : '/home') : '/login'} replace />} 
             />
             
             {/* Public / Information Routes */}
@@ -606,7 +902,7 @@ export default function App() {
               path="/login" 
               element={
                 currentUser ? (
-                  <Navigate to={currentUser.role === 'admin' ? '/admin' : '/dashboard'} replace />
+                  <Navigate to={currentUser.role === 'admin' ? '/admin' : '/home'} replace />
                 ) : (
                   <Login onLogin={handleLogin} registeredUsers={registeredUsers} />
                 )
@@ -616,7 +912,7 @@ export default function App() {
               path="/register" 
               element={
                 currentUser ? (
-                  <Navigate to="/dashboard" replace />
+                  <Navigate to={currentUser.role === 'admin' ? '/admin' : '/home'} replace />
                 ) : (
                   <Register onRegister={handleRegister} registeredUsers={registeredUsers} />
                 )
@@ -633,6 +929,8 @@ export default function App() {
                     onLogout={handleLogout} 
                     lostItems={lostItems} 
                     foundItems={foundItems} 
+                    aiMatches={aiMatches}
+                    registeredUsers={registeredUsers}
                     userRewards={userRewards}
                     onTriggerMatchAlert={setActiveMatchAlert}
                   />
@@ -653,6 +951,8 @@ export default function App() {
                     lostItems={lostItems} 
                     foundItems={foundItems} 
                     claims={claims} 
+                    aiMatches={aiMatches}
+                    registeredUsers={registeredUsers}
                     userRewards={userRewards} 
                   />
                 ) : (
@@ -704,6 +1004,8 @@ export default function App() {
                   currentUser={currentUser} 
                   onLogout={handleLogout} 
                   aiMatches={aiMatches} 
+                  registeredUsers={registeredUsers}
+                  userRewards={userRewards}
                   onVerifyMatch={handleVerifyMatch}
                   onRejectMatch={handleRejectMatch}
                   onApproveAndReward={handleApproveAndReward}
@@ -742,6 +1044,10 @@ export default function App() {
                     userRewards={userRewards}
                     aiMatches={aiMatches}
                     unmatchedReports={unmatchedReports}
+                    auditLog={auditLog}
+                    dbStats={dbStats}
+                    onExportBackup={handleExportDatabaseBackup}
+                    onImportBackup={handleImportDatabaseBackup}
                     onApproveFoundItem={handleApproveFoundItem}
                     onApproveLostItem={handleApproveLostItem}
                     onUpdateClaimStatus={handleUpdateClaimStatus}

@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import Sidebar from '../components/Sidebar';
-import ObjectiveBadge from '../components/ObjectiveBadge';
 import Table from '../components/Table';
 import ScratchCardModal from '../components/ScratchCardModal';
+import SolvedCaseDetails from '../components/SolvedCaseDetails';
 import { 
   FileQuestion, 
   FileCheck, 
@@ -15,7 +15,8 @@ import {
   Copy, 
   Check, 
   Award,
-  Clock 
+  Clock,
+  CheckCircle2
 } from 'lucide-react';
 
 export default function MyActivities({ 
@@ -24,6 +25,8 @@ export default function MyActivities({
   lostItems = [], 
   foundItems = [], 
   claims = [], 
+  aiMatches = [],
+  registeredUsers = [],
   userRewards = [] 
 }) {
   const [activeTab, setActiveTab] = useState('lost');
@@ -51,6 +54,14 @@ export default function MyActivities({
     (r.awardedToUsn && r.awardedToUsn.toUpperCase() === currentUsn) ||
     (r.usn && r.usn.toUpperCase() === currentUsn)
   );
+
+  const mySolvedMatches = aiMatches.filter(m => {
+    const isSolved = m.solved === true || String(m.status || '').toLowerCase().includes('solved');
+    if (!isSolved) return false;
+    const lostUsn = (m.lostItem?.reportedByUsn || m.lostItem?.usn || '').toUpperCase();
+    const foundUsn = (m.foundItem?.foundByUsn || m.foundItem?.usn || '').toUpperCase();
+    return currentUsn && (lostUsn === currentUsn || foundUsn === currentUsn);
+  });
 
   const handleCopyCode = (code) => {
     navigator.clipboard.writeText(code);
@@ -80,12 +91,14 @@ export default function MyActivities({
       header: "Status & AI Match",
       accessor: "status",
       render: (row) => {
-        const isMatched = row.status && row.status.includes("Matched");
-        const isPending = row.status && row.status.includes("Pending");
-        const isSearching = row.status && row.status.includes("Searching");
+        const s = String(row.status || '').toLowerCase();
+        const isSolved = row.solved === true || s.includes('solved') || s.includes('retrieved') || s.includes('handed over');
+        const isMatched = s.includes("matched");
+        const isPending = s.includes("pending");
+        const isSearching = s.includes("searching");
 
         let badgeClass = "badge-info";
-        if (isMatched) badgeClass = "badge-success";
+        if (isSolved || isMatched) badgeClass = "badge-success";
         if (isPending) badgeClass = "badge-warning";
 
         return (
@@ -93,9 +106,9 @@ export default function MyActivities({
             className={`badge ${badgeClass}`}
             style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
           >
-            {isPending && <Clock size={12} />}
-            {isSearching && <span>🔍</span>}
-            {isMatched && <span>✓</span>}
+            {isPending && !isSolved && <Clock size={12} />}
+            {isSearching && !isSolved && <span>🔍</span>}
+            {(isSolved || isMatched) && <span>✓</span>}
             {row.status}
           </span>
         );
@@ -104,7 +117,26 @@ export default function MyActivities({
     {
       header: "Action",
       render: (row) => {
-        if (row.status && row.status.includes("Matched")) {
+        const s = String(row.status || '').toLowerCase();
+        const isSolved = row.solved === true || s.includes('solved') || s.includes('retrieved') || s.includes('handed over');
+        if (isSolved) {
+          return (
+            <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={() => setActiveTab('solved')}
+                className="btn btn-success btn-sm"
+                style={{ padding: '0.25rem 0.6rem', fontSize: '0.8rem', backgroundColor: '#15803d', borderColor: '#166534' }}
+              >
+                <CheckCircle2 size={13} /> View Details
+              </button>
+              <Link to="/ai-match" className="btn btn-outline-primary btn-sm" style={{ padding: '0.25rem 0.6rem', fontSize: '0.8rem' }}>
+                <Eye size={13} /> AI Matches
+              </Link>
+            </div>
+          );
+        }
+        if (s.includes("matched")) {
           return (
             <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
               <Link 
@@ -122,7 +154,7 @@ export default function MyActivities({
         }
         return (
           <span style={{ fontSize: '0.825rem', color: 'var(--text-muted)' }}>
-            {row.status && row.status.includes("Pending") ? "Awaiting Admin Review" : "Scanning database..."}
+            {s.includes("pending") ? "Awaiting Admin Review" : "Scanning database..."}
           </span>
         );
       }
@@ -151,31 +183,47 @@ export default function MyActivities({
       header: "Admin Verification",
       accessor: "status",
       render: (row) => {
-        const isApproved = row.adminApproved;
+        const s = String(row.status || '').toLowerCase();
+        const isSolved = row.solved === true || s.includes('solved') || s.includes('handed over');
+        const isApproved = row.adminApproved || isSolved;
         return (
           <span className={`badge ${isApproved ? 'badge-success' : 'badge-warning'}`}>
-            {isApproved ? "Approved by Admin ✓" : "Pending Admin Review"}
+            {isSolved ? "✓ Case Solved & Handed Over" : isApproved ? "Approved by Admin ✓" : "Pending Admin Review"}
           </span>
         );
       }
     },
     {
       header: "Reward Status",
-      render: (row) => (
-        row.adminApproved ? (
-          <button 
-            onClick={() => setActiveTab('rewards')} 
-            className="badge badge-warning" 
-            style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', cursor: 'pointer', border: 'none', padding: '0.3rem 0.6rem' }}
-          >
-            <Gift size={13} /> Reward Unlocked
-          </button>
+      render: (row) => {
+        const s = String(row.status || '').toLowerCase();
+        const hasReward = row.adminApproved || row.rewardClaimed || row.solved || s.includes('solved') || s.includes('handed over');
+        return hasReward ? (
+          <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap', alignItems: 'center' }}>
+            <button 
+              onClick={() => setActiveTab('rewards')} 
+              className="badge badge-warning" 
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', cursor: 'pointer', border: 'none', padding: '0.3rem 0.6rem' }}
+            >
+              <Gift size={13} /> Reward Unlocked
+            </button>
+            {(row.solved || s.includes('solved')) && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('solved')}
+                className="btn btn-outline-primary btn-sm"
+                style={{ padding: '0.18rem 0.5rem', fontSize: '0.72rem' }}
+              >
+                View Solved Details
+              </button>
+            )}
+          </div>
         ) : (
           <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
             Unlocks on Admin Approval
           </span>
-        )
-      )
+        );
+      }
     }
   ];
 
@@ -211,7 +259,6 @@ export default function MyActivities({
       <main className="dashboard-content">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2rem', flexWrap: 'wrap', gap: '1rem' }}>
           <div>
-            <ObjectiveBadge text="Student Self-Service Activity & Audit Log" />
             <h1 className="page-title">My Activities & Reports</h1>
             <p className="page-subtitle">
               Viewing personal reports & rewards for <strong>{currentUser?.name} ({currentUser?.usn})</strong>
@@ -255,6 +302,17 @@ export default function MyActivities({
             <ShieldCheck size={18} />
             <span>My Claims</span>
             <span className="tab-counter">{myClaims.length}</span>
+          </button>
+
+          <button 
+            className={`tab-btn ${activeTab === 'solved' ? 'active' : ''}`}
+            onClick={() => setActiveTab('solved')}
+          >
+            <CheckCircle2 size={18} style={{ color: '#16a34a' }} />
+            <span>Solved Cases</span>
+            <span className="tab-counter" style={{ backgroundColor: '#dcfce7', color: '#15803d' }}>
+              {mySolvedMatches.length}
+            </span>
           </button>
 
           <button 
@@ -310,6 +368,31 @@ export default function MyActivities({
               </Link>
             </div>
             <Table columns={claimColumns} data={myClaims} emptyMessage="You have not submitted any ownership claims." />
+          </div>
+        )}
+
+        {/* Tab Content 3b: Solved Cases (Full Details) */}
+        {activeTab === 'solved' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+            {mySolvedMatches.length === 0 ? (
+              <div className="card" style={{ textAlign: 'center', padding: '3rem 1rem' }}>
+                <CheckCircle2 size={40} style={{ color: '#16a34a', margin: '0 auto 1rem auto' }} />
+                <h3 style={{ fontSize: '1.2rem', fontWeight: '700', marginBottom: '0.5rem' }}>No Solved Cases Yet</h3>
+                <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem' }}>
+                  Once your matched lost or found report is verified and approved by Admin, all details and the full timeline will appear here.
+                </p>
+              </div>
+            ) : (
+              mySolvedMatches.map((match) => (
+                <SolvedCaseDetails
+                  key={match.matchId}
+                  match={match}
+                  currentUser={currentUser}
+                  registeredUsers={registeredUsers}
+                  userRewards={userRewards}
+                />
+              ))
+            )}
           </div>
         )}
 

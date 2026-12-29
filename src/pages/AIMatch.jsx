@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import ObjectiveBadge from '../components/ObjectiveBadge';
 import Sidebar from '../components/Sidebar';
 import { 
   Cpu, 
@@ -22,6 +21,8 @@ export default function AIMatch({
   currentUser, 
   onLogout, 
   aiMatches = [], 
+  registeredUsers = [],
+  userRewards = [],
   onVerifyMatch,
   onRejectMatch,
   onApproveAndReward,
@@ -36,27 +37,32 @@ export default function AIMatch({
     return 'progress-low';
   };
 
-  // STRICT REQUIREMENT: Only cases officially marked as SOLVED by the Admin are displayed as solved cases!
-  const solvedMatches = aiMatches.filter(m => 
-    m.solved === true || 
-    m.status === CASE_STATUS.SOLVED ||
-    (m.status && (
-      m.status.includes('Solved') || 
-      m.status.includes('Retrieved') || 
-      m.status.includes('Handed Over')
-    ))
-  );
+  const getSolvedTimestamp = (m) => {
+    if (!m) return 0;
+    const history = Array.isArray(m.actionHistory) ? m.actionHistory : [];
+    const lastAction = [...history].reverse().find((a) => a?.action === 'APPROVED_AND_REWARDED' || a?.timestamp);
+    return new Date(lastAction?.timestamp || m.resolutionDate || m.approvalDate || m.evaluationTimestamp || 0).getTime();
+  };
 
-  const pendingMatches = aiMatches.filter(m => 
-    !m.solved && 
-    m.status !== CASE_STATUS.SOLVED &&
-    m.status !== CASE_STATUS.REJECTED &&
-    (!m.status || (
-      !m.status.includes('Solved') && 
-      !m.status.includes('Retrieved') && 
-      !m.status.includes('Handed Over')
-    ))
-  );
+  // STRICT REQUIREMENT: Display ALL officially solved cases sorted newest-first!
+  const isMatchSolved = (m) => {
+    if (!m) return false;
+    if (m.solved === true || m.status === CASE_STATUS.SOLVED) return true;
+    const ms = String(m.status || '').toLowerCase();
+    const ls = String(m.lostItem?.status || '').toLowerCase();
+    const fs = String(m.foundItem?.status || '').toLowerCase();
+    return (
+      ms.includes('solved') || ms.includes('retrieved') || ms.includes('handed over') ||
+      m.lostItem?.solved === true || ls.includes('solved') || ls.includes('retrieved') ||
+      m.foundItem?.solved === true || fs.includes('solved') || fs.includes('handed over')
+    );
+  };
+
+  const solvedMatches = aiMatches
+    .filter(isMatchSolved)
+    .sort((a, b) => getSolvedTimestamp(b) - getSolvedTimestamp(a));
+
+  const pendingMatches = aiMatches.filter(m => !isMatchSolved(m) && m.status !== CASE_STATUS.REJECTED);
 
   // Default displayed matches are ONLY officially solved cases
   let displayedMatches = solvedMatches;
@@ -78,10 +84,9 @@ export default function AIMatch({
       <main className="dashboard-content">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2rem', flexWrap: 'wrap', gap: '1rem' }}>
           <div>
-            <ObjectiveBadge objectiveNumber={2} />
             <h1 className="page-title">AI Matching Engine & Solved Cases</h1>
             <p className="page-subtitle">
-              Objective 2: Officially resolved campus cases with intelligent similarity confidence and multi-factor breakdown.
+              Officially resolved campus cases with verified similarity confidence and multi-factor breakdown.
             </p>
           </div>
 
@@ -172,13 +177,9 @@ export default function AIMatch({
           /* AI Matches List */
           <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
             {displayedMatches.map((match) => {
-              const isCaseSolved = match.solved || match.status === CASE_STATUS.SOLVED || (match.status && (
-                match.status.includes('Solved') || 
-                match.status.includes('Retrieved') || 
-                match.status.includes('Handed Over')
-              ));
+              const isCaseSolved = isMatchSolved(match);
 
-              const confidence = match.confidenceScore || match.similarityPercentage || 80;
+              const confidence = match.confidenceScore ?? match.similarityPercentage ?? 0;
               const resolutionDate = match.resolutionDate || match.approvalDate || 'Recently Solved';
 
               return (
@@ -366,52 +367,163 @@ export default function AIMatch({
               <div style={{ marginBottom: '1.25rem', textAlign: 'center', padding: '1.25rem', backgroundColor: '#f0fdf4', borderRadius: '8px', border: '1px solid #bbf7d0' }}>
                 <span style={{ fontSize: '0.85rem', color: '#166534', fontWeight: '600' }}>Overall AI Confidence Score</span>
                 <div style={{ fontSize: '2.5rem', fontWeight: '800', color: '#15803d', margin: '0.25rem 0' }}>
-                  {selectedMatch.confidenceScore || selectedMatch.similarityPercentage}%
+                  {selectedMatch.confidenceScore ?? selectedMatch.similarityPercentage ?? 0}%
                 </div>
                 <span className="badge badge-success" style={{ fontWeight: '700' }}>
                   Status: {selectedMatch.status || 'Solved'}
                 </span>
+                <div style={{ fontSize: '0.76rem', color: '#166534', marginTop: '0.4rem' }}>
+                  Lost ID: <strong>{selectedMatch.lostReportId || selectedMatch.lostItem?.id || 'N/A'}</strong> • Found ID: <strong>{selectedMatch.foundReportId || selectedMatch.foundItem?.id || 'N/A'}</strong>
+                </div>
               </div>
 
               {/* 3 Pillars Breakdown */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', marginBottom: '1.25rem' }}>
                 {/* 1. Image */}
-                <div style={{ padding: '0.75rem', backgroundColor: '#f8fafc', borderRadius: '6px', border: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <div>
-                    <strong>📸 Priority 1: Image Similarity (50% Weight)</strong>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Perceptual difference hash (dHash) & color histogram analysis</div>
+                <div style={{ padding: '0.75rem', backgroundColor: '#f8fafc', borderRadius: '6px', border: '1px solid #e2e8f0' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <div>
+                      <strong>📸 Priority 1: Image Similarity ({selectedMatch.weightsUsed?.image ?? (selectedMatch.imageScore !== null && selectedMatch.imageScore !== undefined ? 55 : 0)}% Weight)</strong>
+                      <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                        {selectedMatch.breakdown?.imageMethod || 'Pixel CV: 256-bit dHash/vHash + Luma NCC + Sobel Edge + HSV Color'}
+                      </div>
+                    </div>
+                    <span style={{ fontWeight: '800', fontSize: '1rem', color: '#7c3aed' }}>
+                      {selectedMatch.imageScore !== null && selectedMatch.imageScore !== undefined ? `${selectedMatch.imageScore}%` : (selectedMatch.breakdown?.imageScore || 'N/A (No Photo)')}
+                    </span>
                   </div>
-                  <span style={{ fontWeight: '800', fontSize: '1rem', color: '#7c3aed' }}>
-                    {selectedMatch.imageScore ? `${selectedMatch.imageScore}%` : 'N/A (No Photo)'}
-                  </span>
+                  {(selectedMatch.imageMetrics || selectedMatch.breakdown?.imageMetrics)?.hashSimilarity !== undefined && (
+                    <div style={{ marginTop: '0.5rem', display: 'flex', flexWrap: 'wrap', gap: '0.4rem', fontSize: '0.72rem', color: '#475569' }}>
+                      <span style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '4px', padding: '0.1rem 0.4rem' }}>
+                        Hash: <strong>{(selectedMatch.imageMetrics || selectedMatch.breakdown.imageMetrics).hashSimilarity}%</strong>
+                      </span>
+                      <span style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '4px', padding: '0.1rem 0.4rem' }}>
+                        Layout NCC: <strong>{(selectedMatch.imageMetrics || selectedMatch.breakdown.imageMetrics).luminanceNCC}%</strong>
+                      </span>
+                      <span style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '4px', padding: '0.1rem 0.4rem' }}>
+                        Edges: <strong>{(selectedMatch.imageMetrics || selectedMatch.breakdown.imageMetrics).edgeSimilarity}%</strong>
+                      </span>
+                      {(selectedMatch.imageMetrics || selectedMatch.breakdown.imageMetrics).interiorDetail !== undefined && (
+                        <span style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '4px', padding: '0.1rem 0.4rem' }}>
+                          Interior: <strong>{(selectedMatch.imageMetrics || selectedMatch.breakdown.imageMetrics).interiorDetail}%</strong>
+                        </span>
+                      )}
+                      <span style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '4px', padding: '0.1rem 0.4rem' }}>
+                        Color Layout: <strong>{(selectedMatch.imageMetrics || selectedMatch.breakdown.imageMetrics).colorLayout}%</strong>
+                      </span>
+                      <span style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '4px', padding: '0.1rem 0.4rem' }}>
+                        Color Hist: <strong>{(selectedMatch.imageMetrics || selectedMatch.breakdown.imageMetrics).colorHistogram}%</strong>
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 {/* 2. Description */}
                 <div style={{ padding: '0.75rem', backgroundColor: '#f8fafc', borderRadius: '6px', border: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <div>
-                    <strong>📝 Priority 2: Description NLP Similarity (35% Weight)</strong>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Brand, model, distinctive marks, and token cosine similarity</div>
+                    <strong>📝 Priority 2: Description NLP Similarity ({selectedMatch.weightsUsed?.description ?? (selectedMatch.imageScore !== null && selectedMatch.imageScore !== undefined ? 30 : 70)}% Weight)</strong>
+                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Brand, model, color, distinctive marks, cosine & bigram similarity</div>
                   </div>
                   <span style={{ fontWeight: '800', fontSize: '1rem', color: '#15803d' }}>
-                    {selectedMatch.descriptionScore || selectedMatch.similarityPercentage}%
+                    {selectedMatch.descriptionScore ?? 0}%
                   </span>
                 </div>
 
                 {/* 3. Location */}
                 <div style={{ padding: '0.75rem', backgroundColor: '#f8fafc', borderRadius: '6px', border: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <div>
-                    <strong>📍 Priority 3: Campus Location Proximity (15% Weight)</strong>
+                    <strong>📍 Priority 3: Campus Location Proximity ({selectedMatch.weightsUsed?.location ?? (selectedMatch.locationScore !== null && selectedMatch.locationScore !== undefined ? (selectedMatch.imageScore !== null && selectedMatch.imageScore !== undefined ? 15 : 30) : 0)}% Weight)</strong>
                     <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Contextual campus venue proximity matrix</div>
                   </div>
                   <span style={{ fontWeight: '800', fontSize: '1rem', color: '#b45309' }}>
-                    {selectedMatch.locationScore || 85}%
+                    {selectedMatch.locationScore !== null && selectedMatch.locationScore !== undefined ? `${selectedMatch.locationScore}%` : 'N/A (Unspecified)'}
                   </span>
                 </div>
               </div>
 
-              <div style={{ padding: '0.75rem', backgroundColor: '#eff6ff', borderRadius: '6px', border: '1px solid #bfdbfe', fontSize: '0.8rem', color: '#1e40af', marginBottom: '1.25rem' }}>
-                <strong>Independent Criteria Met:</strong> {selectedMatch.satisfiedCriteria?.join(', ') || 'Image, Description & Location'}
+              <div style={{ padding: '0.75rem', backgroundColor: '#eff6ff', borderRadius: '6px', border: '1px solid #bfdbfe', fontSize: '0.8rem', color: '#1e40af', marginBottom: '0.9rem' }}>
+                <strong>Independent Criteria Met:</strong> {selectedMatch.satisfiedCriteria?.join(' + ') || 'Verified'}
               </div>
+
+              {/* Full Resolution, Verification & Reward Details */}
+              {(() => {
+                const isAdmin = currentUser?.role === 'admin';
+                const currentUsn = currentUser?.usn ? currentUser.usn.toUpperCase() : '';
+                const lostUsn = (selectedMatch.lostItem?.reportedByUsn || selectedMatch.lostItem?.usn || '').toUpperCase();
+                const foundUsn = (selectedMatch.foundItem?.foundByUsn || selectedMatch.foundItem?.usn || '').toUpperCase();
+                const lostUser = registeredUsers.find((u) => lostUsn && u.usn?.toUpperCase() === lostUsn);
+                const foundUser = registeredUsers.find((u) => foundUsn && u.usn?.toUpperCase() === foundUsn);
+                const reward = selectedMatch.rewardIssued || userRewards.find((r) => r.matchId === selectedMatch.matchId) || null;
+                const canSeeVoucherCode = isAdmin || (currentUsn && foundUsn && currentUsn === foundUsn);
+                const history = Array.isArray(selectedMatch.actionHistory) ? selectedMatch.actionHistory : [];
+
+                return (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', marginBottom: '1.15rem', fontSize: '0.8rem' }}>
+                    <div className="grid-2" style={{ gap: '0.6rem' }}>
+                      <div style={{ padding: '0.65rem', backgroundColor: '#f8fafc', borderRadius: '6px', border: '1px solid #e2e8f0' }}>
+                        <div style={{ fontWeight: '700', color: '#334155', marginBottom: '0.2rem' }}>Lost Report Summary</div>
+                        <div><strong>Category:</strong> {selectedMatch.lostItem?.category || 'General'}</div>
+                        <div><strong>Location:</strong> {isAdmin || currentUsn === lostUsn ? (selectedMatch.lostItem?.location || 'Campus') : generalizeLocation(selectedMatch.lostItem?.location)}</div>
+                        <div><strong>Date:</strong> {selectedMatch.lostItem?.timeReceived || selectedMatch.lostItem?.date || 'N/A'}</div>
+                        {(isAdmin || currentUsn === lostUsn) && (
+                          <div style={{ marginTop: '0.2rem', color: '#92400e' }}>
+                            <strong>Owner:</strong> {selectedMatch.lostItem?.reportedBy || lostUser?.name || 'Student'} ({lostUsn || 'N/A'})
+                            {isAdmin && (selectedMatch.lostItem?.contactPhone || lostUser?.phone) ? ` • ${selectedMatch.lostItem?.contactPhone || lostUser?.phone}` : ''}
+                          </div>
+                        )}
+                      </div>
+                      <div style={{ padding: '0.65rem', backgroundColor: '#f8fafc', borderRadius: '6px', border: '1px solid #e2e8f0' }}>
+                        <div style={{ fontWeight: '700', color: '#334155', marginBottom: '0.2rem' }}>Found Report Summary</div>
+                        <div><strong>Category:</strong> {selectedMatch.foundItem?.category || 'General'}</div>
+                        <div><strong>Location:</strong> {isAdmin || currentUsn === foundUsn ? (selectedMatch.foundItem?.location || 'Campus') : generalizeLocation(selectedMatch.foundItem?.location)}</div>
+                        <div><strong>Handover:</strong> {selectedMatch.foundItem?.timeReceived || selectedMatch.foundItem?.date || 'N/A'}</div>
+                        {(isAdmin || currentUsn === foundUsn) && (
+                          <div style={{ marginTop: '0.2rem', color: '#065f46' }}>
+                            <strong>Found By:</strong> {selectedMatch.foundItem?.foundBy || foundUser?.name || 'Student'} ({foundUsn || 'N/A'})
+                            {isAdmin && (selectedMatch.foundItem?.contactPhone || foundUser?.phone) ? ` • ${selectedMatch.foundItem?.contactPhone || foundUser?.phone}` : ''}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="grid-2" style={{ gap: '0.6rem' }}>
+                      <div style={{ padding: '0.65rem', backgroundColor: '#f0fdf4', borderRadius: '6px', border: '1px solid #bbf7d0' }}>
+                        <div><strong>Verified By:</strong> {selectedMatch.verifiedBy || 'Campus Security & Admin'}</div>
+                        <div><strong>Verification Date:</strong> {selectedMatch.verificationDate || 'Verified'}</div>
+                        <div><strong>Approved By:</strong> {selectedMatch.approvedBy || 'Campus Administration'}</div>
+                        <div><strong>Resolution Date:</strong> {selectedMatch.resolutionDate || selectedMatch.approvalDate || 'Solved'}</div>
+                      </div>
+                      <div style={{ padding: '0.65rem', backgroundColor: '#fefce8', borderRadius: '6px', border: '1px solid #fef08a' }}>
+                        <div style={{ fontWeight: '700', color: '#854d0e', marginBottom: '0.15rem' }}>🎁 Good Samaritan Reward</div>
+                        {reward ? (
+                          <>
+                            <div>{reward.title} ({reward.discount})</div>
+                            <div>{canSeeVoucherCode ? <>Code: <strong>{reward.code}</strong></> : `Issued on ${reward.date || selectedMatch.resolutionDate || 'resolution'}`}</div>
+                          </>
+                        ) : (
+                          <div style={{ color: '#64748b' }}>Issued upon official approval</div>
+                        )}
+                      </div>
+                    </div>
+
+                    {history.length > 0 && (
+                      <div style={{ padding: '0.65rem', backgroundColor: '#f8fafc', borderRadius: '6px', border: '1px solid #e2e8f0' }}>
+                        <div style={{ fontWeight: '700', color: '#334155', marginBottom: '0.35rem' }}>Case Timeline ({history.length})</div>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem', maxHeight: '150px', overflowY: 'auto' }}>
+                          {history.map((act, idx) => (
+                            <div key={idx} style={{ padding: '0.35rem 0.5rem', backgroundColor: '#ffffff', borderRadius: '4px', border: '1px solid #e2e8f0', fontSize: '0.75rem' }}>
+                              <strong>{act.action}</strong>
+                              {act.by ? ` • ${act.by}` : ''}
+                              {act.timestamp ? ` (${new Date(act.timestamp).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })})` : ''}
+                              <div style={{ color: '#475569' }}>{act.note || act.reason || ''}</div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
                 <button onClick={() => setSelectedMatch(null)} className="btn btn-secondary btn-sm">

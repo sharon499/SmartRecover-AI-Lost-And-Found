@@ -14,29 +14,6 @@ export const projectDetails = {
   proposedSolution: 
     "An AI-powered web platform utilizing feature extraction, visual similarity scoring, location-time clustering, and secure USN-based claim verification to automatically pair lost items with found items and prevent unauthorized claims.",
 
-  objectives: [
-    {
-      id: 1,
-      title: "Objective 1: Multi-Attribute Item Reporting",
-      description: "Allow students and staff to quickly log lost and found items with images, categorized attributes, date, and geo-location tags."
-    },
-    {
-      id: 2,
-      title: "Objective 2: AI Similarity Matching Engine",
-      description: "Automatically evaluate similarity percentages between lost and found items using multi-parameter AI feature matching algorithms."
-    },
-    {
-      id: 3,
-      title: "Objective 3: Secure Claim Verification System",
-      description: "Enable rightful owners to submit identity credentials (USN & Student ID card) and claim verification proof."
-    },
-    {
-      id: 4,
-      title: "Objective 4: Centralized Admin Audit Dashboard",
-      description: "Provide administrators with comprehensive audit logs, real-time analytics, and controls to approve claims or resolve item cases."
-    }
-  ],
-
   technologyUsed: [
     { category: "Frontend Framework", detail: "React.js (Vite)" },
     { category: "Routing & Navigation", detail: "React Router DOM v6" },

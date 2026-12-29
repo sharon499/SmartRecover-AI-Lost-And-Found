@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import Sidebar from '../components/Sidebar';
-import ObjectiveBadge from '../components/ObjectiveBadge';
 import { ShieldCheck, Upload, CheckCircle2, FileText, X } from 'lucide-react';
 
 export default function ClaimVerification({ currentUser, onLogout, onAddClaim }) {
@@ -89,10 +88,9 @@ export default function ClaimVerification({ currentUser, onLogout, onAddClaim })
 
       <main className="dashboard-content">
         <div className="container" style={{ maxWidth: '750px', margin: '0' }}>
-          <ObjectiveBadge objectiveNumber={3} />
           <h1 className="page-title">Claim Verification Form</h1>
           <p className="page-subtitle" style={{ marginBottom: '1.5rem' }}>
-            Objective 3: Verify rightful ownership before item retrieval and official handover by Campus Security.
+            Verify rightful ownership before item retrieval and official handover by Campus Security.
           </p>
 
           <div className="card">

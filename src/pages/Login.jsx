@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { LogIn, UserCheck, Shield, AlertCircle } from 'lucide-react';
-import ObjectiveBadge from '../components/ObjectiveBadge';
 
 export default function Login({ onLogin, registeredUsers = [] }) {
   const [usn, setUsn] = useState('');
@@ -50,7 +49,7 @@ export default function Login({ onLogin, registeredUsers = [] }) {
     if (foundUser.role === 'admin') {
       navigate('/admin');
     } else {
-      navigate('/dashboard');
+      navigate('/home');
     }
   };
 
@@ -58,7 +57,6 @@ export default function Login({ onLogin, registeredUsers = [] }) {
     <div style={{ padding: '3.5rem 0', minHeight: 'calc(100vh - 140px)', backgroundColor: 'var(--bg-light)' }}>
       <div className="container" style={{ maxWidth: '480px' }}>
         <div style={{ textAlign: 'center', marginBottom: '1.5rem' }}>
-          <ObjectiveBadge text="Student & Staff Authentication Gateway" />
           <h2 style={{ fontSize: '1.75rem', fontWeight: '800' }}>Portal Login</h2>
           <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem' }}>
             Enter your credentials to access your SmartRecover account

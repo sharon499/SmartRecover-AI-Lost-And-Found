@@ -6,8 +6,14 @@ import {
   calculateImageSimilarity, 
   calculateSemanticDescriptionSimilarity, 
   calculateLocationSimilarity,
+  detectObjectType,
   MATCHING_CONFIG 
 } from '../src/utils/aiMatcher.js';
+
+import {
+  computeImageSignatureFromPixels,
+  compareImageSignatures
+} from '../src/utils/imageMatcher.js';
 
 import {
   evaluateAndSyncMatches,
@@ -225,6 +231,153 @@ const postSolvedLost = approvalRes.updatedLostItems.filter(i => !isCaseSolved(i)
 const postSolvedFound = approvalRes.updatedFoundItems.filter(i => !isCaseSolved(i));
 assert(postSolvedLost.length === 0, 'Test 12: Solved lost item successfully REMOVED from advertisement board');
 assert(postSolvedFound.length === 0, 'Test 12: Solved found item successfully REMOVED from advertisement board');
+
+// -----------------------------------------------------------------
+// TEST 13-19: REAL PIXEL-LEVEL IMAGE MATCHING, HARD IMAGE GATE & ACCURATE CONFIDENCE
+// -----------------------------------------------------------------
+function makeTestImage(width, height, drawFn) {
+  const buf = new Uint8ClampedArray(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const [r, g, b] = drawFn(x, y, width, height);
+      const idx = (y * width + x) * 4;
+      buf[idx] = Math.max(0, Math.min(255, Math.round(r)));
+      buf[idx + 1] = Math.max(0, Math.min(255, Math.round(g)));
+      buf[idx + 2] = Math.max(0, Math.min(255, Math.round(b)));
+      buf[idx + 3] = 255;
+    }
+  }
+  return computeImageSignatureFromPixels(buf, width, height);
+}
+
+// Image A: Blue rectangular phone with top-left camera block on warm beige desk
+const sigPhoneA = makeTestImage(64, 64, (x, y) => {
+  if (x >= 18 && x <= 46 && y >= 8 && y <= 56) {
+    if (x >= 20 && x <= 29 && y >= 10 && y <= 21) return [25, 25, 30]; // camera island
+    return [35, 95, 200]; // blue back
+  }
+  return [225, 205, 175]; // warm desk
+});
+
+// Image A resized + slightly brightened (same photo/object!)
+const sigPhoneAResized = makeTestImage(96, 96, (x, y, w, h) => {
+  const nx = (x / w) * 64;
+  const ny = (y / h) * 64;
+  if (nx >= 18 && nx <= 46 && ny >= 8 && ny <= 56) {
+    if (nx >= 20 && nx <= 29 && ny >= 10 && ny <= 21) return [32, 32, 38];
+    return [44, 104, 212];
+  }
+  return [233, 213, 185];
+});
+
+// Image B: Completely different red diagonal striped backpack on gray floor
+const sigRedBag = makeTestImage(64, 64, (x, y) => {
+  if ((x + y) % 12 < 6 && x > 10 && x < 54 && y > 6 && y < 58) return [200, 35, 45];
+  if (x > 10 && x < 54 && y > 6 && y < 58) return [120, 20, 25];
+  return [130, 132, 135];
+});
+
+// Image C: Different dark phone on white desk (horizontal orientation, centered circle logo, different edges/colors)
+const sigDarkPhoneOther = makeTestImage(64, 64, (x, y) => {
+  const d = Math.hypot(x - 32, y - 32);
+  if (x >= 8 && x <= 56 && y >= 18 && y <= 46) {
+    if (d < 6) return [240, 240, 240];
+    return [22, 24, 26];
+  }
+  return [245, 245, 248];
+});
+
+// Image D: Same bottle silhouette as Blue Bottle, but bright RED instead of BLUE
+const sigBlueBottle = makeTestImage(64, 64, (x, y) => {
+  if (x >= 24 && x <= 40 && y >= 14 && y <= 54) return [20, 90, 220];
+  if (x >= 27 && x <= 37 && y >= 8 && y <= 14) return [230, 180, 20];
+  return [235, 235, 235];
+});
+const sigRedBottle = makeTestImage(64, 64, (x, y) => {
+  if (x >= 24 && x <= 40 && y >= 14 && y <= 54) return [220, 35, 35];
+  if (x >= 27 && x <= 37 && y >= 8 && y <= 14) return [230, 180, 20];
+  return [235, 235, 235];
+});
+
+console.log('\n--- Test 13: Different Image + EXACT Same Description & Location MUST NOT MATCH ---');
+const sameDescLost = {
+  id: 'LOST-IMG-1',
+  itemName: 'Blue Samsung Galaxy S24',
+  description: 'Blue phone with cracked screen protector and small scratch near rear camera.',
+  location: 'Main Library 2nd Floor',
+  imageUrl: 'data:image/png;base64,AAAA_FAKE_A',
+  imageSignature: sigPhoneA
+};
+const sameDescDiffImg = {
+  id: 'FOUND-IMG-2',
+  itemName: 'Blue Samsung Galaxy S24',
+  description: 'Blue phone with cracked screen protector and small scratch near rear camera.',
+  location: 'Main Library 2nd Floor',
+  imageUrl: 'data:image/png;base64,BBBB_FAKE_B',
+  imageSignature: sigRedBag
+};
+const res13 = evaluateMatchCandidate(sameDescLost, sameDescDiffImg);
+assert(res13.isEligible === false, 'Test 13: Different image with EXACT same description & location is REJECTED');
+assert(res13.rejectionCode === 'IMAGE_MISMATCH', `Test 13: Rejection code is IMAGE_MISMATCH (got ${res13.rejectionCode})`);
+assert(res13.descriptionScore === 100, `Test 13: Exact same description scores accurately 100% (got ${res13.descriptionScore}%)`);
+assert(res13.locationScore === 100, `Test 13: Exact same location scores accurately 100% (got ${res13.locationScore}%)`);
+assert(res13.imageScore < 40, `Test 13: Very different image scores low (got ${res13.imageScore}%)`);
+
+console.log('\n--- Test 14: Different Dark Phone Image + Same Description MUST NOT MATCH ---');
+const diffPhoneSameDesc = {
+  ...sameDescDiffImg,
+  id: 'FOUND-IMG-3',
+  imageUrl: 'data:image/png;base64,CCCC_FAKE_C',
+  imageSignature: sigDarkPhoneOther
+};
+const res14 = evaluateMatchCandidate(sameDescLost, diffPhoneSameDesc);
+assert(res14.isEligible === false, `Test 14: Different phone photo rejected despite exact description (image=${res14.imageScore}%)`);
+
+console.log('\n--- Test 15: Different Color Same Shape (Blue vs Red Bottle) MUST NOT MATCH ---');
+const bottleColorCmp = compareImageSignatures(sigBlueBottle, sigRedBottle);
+assert(bottleColorCmp.score < 40, `Test 15: Blue bottle vs Red bottle rejected by color mismatch gate (got ${bottleColorCmp.score}%)`);
+
+console.log('\n--- Test 16: Same Image Resized & Brightened MATCHES Accurately ---');
+const samePhoneResized = {
+  ...sameDescLost,
+  id: 'FOUND-IMG-SAME',
+  location: 'Main Library Desk 14',
+  imageUrl: 'data:image/png;base64,AAAA_RESIZED',
+  imageSignature: sigPhoneAResized
+};
+const res16 = evaluateMatchCandidate(sameDescLost, samePhoneResized);
+assert(res16.isEligible === true, `Test 16: Resized/brightened same photo MATCHES (image=${res16.imageScore}%, conf=${res16.confidenceScore}%)`);
+assert(res16.imageScore >= 85, `Test 16: Resized/brightened same photo gets high image score (got ${res16.imageScore}%)`);
+
+console.log('\n--- Test 17: Raw Base64 Without Signatures Never Uses Fake Byte Sampling ---');
+const noSigA = { ...sameDescLost, imageSignature: null, imageUrl: 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/1111111111' };
+const noSigB = { ...sameDescDiffImg, imageSignature: null, imageUrl: 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2222222222' };
+const res17 = evaluateMatchCandidate(noSigA, noSigB);
+assert(res17.isEligible === false, 'Test 17: Unanalyzed distinct base64 images never falsely match');
+assert(res17.rejectionCode === 'IMAGE_ANALYSIS_PENDING', `Test 17: Flags IMAGE_ANALYSIS_PENDING (got ${res17.rejectionCode})`);
+
+console.log('\n--- Test 18: Exact Confidence Math & Conflict Penalties ---');
+const exactSame = evaluateMatchCandidate(sameDescLost, { ...sameDescLost, id: 'FOUND-EXACT' });
+assert(exactSame.confidenceScore === 100, `Test 18: Exact identical report pair scores 100% (got ${exactSame.confidenceScore}%)`);
+const expectedConf16 = Math.round(res16.imageScore * 0.55 + res16.descriptionScore * 0.30 + res16.locationScore * 0.15);
+assert(res16.confidenceScore === expectedConf16, `Test 18: Weighted confidence math exact (${res16.confidenceScore} === ${expectedConf16})`);
+const brandConflictScore = calculateSemanticDescriptionSimilarity(
+  { itemName: 'Apple iPhone 15', description: 'Black phone with cover' },
+  { itemName: 'Samsung Galaxy S24', description: 'Black phone with cover' }
+);
+assert(brandConflictScore <= 25, `Test 18: Brand conflict severely penalized (got ${brandConflictScore}%)`);
+const colorConflictScore = calculateSemanticDescriptionSimilarity(
+  { itemName: 'Red Water Bottle', description: 'Metal flask near canteen' },
+  { itemName: 'Blue Water Bottle', description: 'Metal flask near canteen' }
+);
+assert(colorConflictScore <= 25, `Test 18: Color conflict severely penalized (got ${colorConflictScore}%)`);
+const missingLoc = calculateLocationSimilarity('', 'Main Library');
+assert(missingLoc === null, `Test 18: Missing location returns null instead of auto-passing (got ${missingLoc})`);
+
+console.log('\n--- Test 19: Object Taxonomy Collision Fixes ---');
+assert(detectObjectType({ itemName: 'Casio wristwatch', description: 'Black analog watch' }) === 'watch', 'Test 19: Casio watch detected as watch (not calculator)');
+assert(detectObjectType({ itemName: 'Casio fx-991EX calculator', description: 'Scientific calculator' }) === 'calculator', 'Test 19: Casio calculator detected as calculator');
+assert(detectObjectType({ itemName: 'Spiral notebook', description: 'Maths notes' }) === 'book', 'Test 19: Spiral notebook detected as book (not laptop)');
 
 console.log('\n====================================================');
 console.log(`🎉 TEST SUMMARY: ${passedTests}/${totalTests} TESTS PASSED!`);

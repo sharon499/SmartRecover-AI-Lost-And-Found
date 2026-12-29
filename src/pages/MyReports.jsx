@@ -1,7 +1,6 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import Sidebar from '../components/Sidebar';
-import ObjectiveBadge from '../components/ObjectiveBadge';
 import Table from '../components/Table';
 import { Eye, PlusCircle } from 'lucide-react';
 export default function MyReports({ setIsLoggedIn, lostItems = [], foundItems = [] }) {
@@ -47,7 +46,6 @@ export default function MyReports({ setIsLoggedIn, lostItems = [], foundItems = 
       <main className="dashboard-content">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2rem', flexWrap: 'wrap', gap: '1rem' }}>
           <div>
-            <ObjectiveBadge objectiveNumber={1} />
             <h1 className="page-title">My Reports History</h1>
             <p className="page-subtitle">Track status and AI match score progress of your reported items</p>
           </div>

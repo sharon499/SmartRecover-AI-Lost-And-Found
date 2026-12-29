@@ -26,7 +26,7 @@ export default function Navbar({ currentUser, onLogout }) {
   return (
     <header className="navbar">
       <div className="container navbar-inner">
-        <Link to={isLoggedIn ? (isAdmin ? "/admin" : "/dashboard") : "/login"} className="brand-logo">
+        <Link to={isLoggedIn ? (isAdmin ? "/admin" : "/home") : "/login"} className="brand-logo">
           <Search size={24} className="brand-icon" style={{ color: '#3b82f6' }} />
           <span>SmartRecover</span>
           <span className="brand-tag">AI</span>
